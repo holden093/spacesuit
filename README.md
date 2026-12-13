@@ -8,15 +8,34 @@ If you are new to agy-mcp, read [GUIDE.md](GUIDE.md) first. It explains the setu
 
 agy-mcp is one Python file with no dependencies. It starts the official `agy` command-line tool in headless mode (`agy -p`). Headless mode means one prompt, one answer, and no interactive screen. agy runs inside a [bubblewrap](https://github.com/containers/bubblewrap) (bwrap) sandbox. A sandbox is a closed area where a program can read files but cannot change them.
 
-agy-mcp is an MCP server. MCP (Model Context Protocol) is the standard that coding agents use to connect to tools. The server gives three tools:
+agy-mcp is an MCP server. MCP (Model Context Protocol) is the standard that coding agents use to connect to tools. The server gives four tools:
 
 | Tool | What it does |
 | --- | --- |
 | `agy_ask` | Sends a question about planning, design, or research. agy reads the project files itself. |
-| `agy_review` | Reviews files, a git diff (`WORKING`, `main`, `main...HEAD`), or both. You can add a focus. |
+| `agy_review` | Reviews files, a git diff (`WORKING`, `main`, `main...HEAD`), or both. You can add a focus. The findings come back sorted by severity. |
+| `agy_job` | Shows the progress or the answer of a background job. It can also stop the job. |
 | `agy_models` | Lists the models for your account and the quota that remains. The quota is the amount of use that your plan permits. |
 
-You can use the same functions from a terminal: `agy_mcp.py ask|review|models|check`.
+You can use the same functions from a terminal: `agy_mcp.py ask|review|models|check`. In the terminal, agy-mcp shows each step of agy on stderr. To stop these messages, add `--quiet`.
+
+### Structured review results
+
+`agy_review` tells agy to answer in a fixed format, a JSON schema. Each finding has a severity (`critical`, `high`, `medium`, or `low`), a file, a line, the problem, the reason, and a fix. The tool sends the findings two times: as text for people, and as data in the `structuredContent` field for agents. An agent can use the data to sort, filter, or fix the findings one by one.
+
+If a model does not follow the format, the tool returns the free text of agy. To get a free-text review on purpose, set `structured` to false, or use `--no-structured` in the terminal.
+
+### Progress updates
+
+agy-mcp reads the steps of agy while agy works, for example `read_file stats.py` or `run_command git diff HEAD`. If the agent asks for progress (with a `progressToken`), agy-mcp sends each step as an MCP progress notification. The agent can then show you what agy does.
+
+### Background jobs
+
+An agy task can take some minutes. Some agents stop a tool call after a time limit. To prevent this problem, set `background` to true in `agy_ask` or `agy_review`. The tool then returns a job ID at once.
+
+Then call `agy_job` with the job ID. `agy_job` shows the latest steps while the job runs, and the full answer when the job is done. With `wait_seconds`, `agy_job` waits up to 50 seconds for the answer. With `cancel`, it stops the job.
+
+Jobs stay in the memory of the server process. If the agent restarts the server, the jobs are lost. The server keeps the latest 20 jobs.
 
 ## How agy-mcp keeps agy read-only
 

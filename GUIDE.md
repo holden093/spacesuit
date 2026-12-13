@@ -12,12 +12,13 @@ MCP (Model Context Protocol) is the standard plug that coding agents use to conn
 
 ## What you can ask
 
-You talk to your agent in normal words and include the word "agy". The agent then picks one of three tools. You do not call these tools yourself.
+You talk to your agent in normal words and include the word "agy". The agent then picks one of four tools. You do not call these tools yourself.
 
 | Example request | Tool that the agent uses | What the tool does |
 | --- | --- | --- |
 | "Ask agy for a structure for the cache layer." | `agy_ask` | Answers questions, makes plans, and does research. |
-| "Have agy review my uncommitted changes." | `agy_review` | Finds bugs in files or in a git diff. |
+| "Have agy review my uncommitted changes." | `agy_review` | Finds bugs in files or in a git diff, and sorts them from critical to low. |
+| "Have agy review the whole project in the background." | `agy_job` | Shows the progress and the answer of a long task that runs in the background. |
 | "Which agy models can I use, and how much quota remains?" | `agy_models` | Shows the model list and the remaining quota. |
 
 The quota is the amount of use that your Antigravity plan permits.
@@ -97,6 +98,10 @@ Ask your agent in normal words. These are some examples:
 - "Ask agy a follow-up question in the same conversation: what about error handling?"
 
 The agy-reviewer subagent is a helper agent with one job. It sends your request to agy and reports the answer. It keeps long reviews out of your main conversation. It cannot edit files.
+
+## Long tasks
+
+A large review can take some minutes. Some agents stop a tool call after a time limit. If you expect a long task, say "in the background" in your request. The agent then starts agy as a background job and asks for the answer later. If your agent shows progress, you also see each step of agy, for example "read_file app.py".
 
 ## Pick a model
 

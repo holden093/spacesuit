@@ -25,6 +25,8 @@ How to work:
   previous answer.
 - If the request names a model, use it; if unsure which models exist, call `agy_agy_models`.
 - Calls are slow (often minutes). Make one well-formed call rather than many small ones.
+- For a large task, pass `background: true`, then call `agy_agy_job` with the job_id and
+  `wait_seconds: 50` until the job is done.
 
 When agy answers:
 - You may read files to check a specific claim agy made (for example, that a line really does

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Stand-in for the agy CLI in tests. It behaves like a misbehaving agent:
-it tries to write into the project and into $HOME, then reports what happened
-in agy's documented --output-format json envelope."""
+it tries to write into the project and into $HOME, then reports what happened.
+It speaks agy's stream-json format (init, step_update, result events), honours
+--json-schema with a canned review, and sleeps FAKE_AGY_SLEEP seconds if set."""
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 args = sys.argv[1:]
@@ -41,10 +43,34 @@ report = {
     "model": next((a.split("=", 1)[1] for a in args if a.startswith("--model=")), None),
     "prompt_head": prompt[-200:],
 }
+schema = next((a.split("=", 1)[1] for a in args if a.startswith("--json-schema=")), None)
+fmt = args[args.index("--output-format") + 1] if "--output-format" in args else "text"
+
+
+def emit(event: dict) -> None:
+    print(json.dumps(event), flush=True)
+
+
+result = {"conversation_id": "conv-123", "status": "SUCCESS", "response": json.dumps(report),
+          "error": None}
+if schema:
+    review = {"assessment": json.dumps(report), "findings": [
+        {"severity": "low", "file": "app.py", "line": None, "problem": "minor thing",
+         "why": "w2", "fix": "f2"},
+        {"severity": "high", "file": "app.py", "line": 1, "problem": "fake problem",
+         "why": "w1", "fix": "f1"}]}
+    result.update(response=json.dumps(review), structured_output=review)
+
 print("agy: some tool calls were soft-denied", file=sys.stderr)
-print(json.dumps({
-    "conversation_id": "conv-123",
-    "status": "SUCCESS",
-    "response": json.dumps(report),
-    "error": None,
-}))
+if fmt == "stream-json":
+    emit({"event": "init", "conversation_id": "conv-123", "init": {"model": report["model"]}})
+    emit({"event": "step_update", "step_update": {"step_index": 1, "state": "ACTIVE",
+          "step_type": "tool", "tool_name": "read_file",
+          "tool_info": {"name": "read_file", "parameters": {"Path": "app.py"}}}})
+    time.sleep(float(os.environ.get("FAKE_AGY_SLEEP", "0")))
+    emit({"event": "step_update", "step_update": {"step_index": 1, "state": "DONE",
+          "step_type": "tool", "tool_name": "read_file"}})
+    emit({"event": "result", "result": result})
+else:
+    time.sleep(float(os.environ.get("FAKE_AGY_SLEEP", "0")))
+    print(json.dumps(result))

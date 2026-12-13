@@ -72,9 +72,19 @@ class SandboxTests(Base):
         (self.project / "app.py").write_text("print('changed')\n")
         p = self.cli("review", "app.py", "--diff", "WORKING", "--focus", "bugs")
         self.assertEqual(p.returncode, 0, p.stderr)
-        report = json.loads(p.stdout.split("\n\n---")[0])
-        self.assertIn("overall assessment", report["prompt_head"])
         self.assertIn("run `git diff HEAD`", self.last_prompt())
+        self.assertIn("overall assessment", self.last_prompt())
+        # Structured findings, sorted by severity, rendered as text.
+        self.assertTrue(p.stdout.startswith("Findings (2):"), p.stdout)
+        self.assertLess(p.stdout.index("[high] app.py:1: fake problem"),
+                        p.stdout.index("[low] app.py: minor thing"))
+        self.assertIn("agy: read_file app.py", p.stderr)  # progress goes to stderr
+
+    def test_review_without_structure(self):
+        p = self.cli("review", "app.py", "--no-structured", "--quiet")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("Findings", p.stdout)
+        self.assertNotIn("agy: read_file", p.stderr)
 
     def test_empty_diff_rejected_before_calling_agy(self):
         g = lambda *a: subprocess.run(["git", *a], cwd=self.project, check=True,
@@ -91,49 +101,138 @@ class SandboxTests(Base):
         self.assertNotEqual(p.returncode, 0)
 
 
-class McpTests(Base):
-    def test_protocol_roundtrip(self):
-        msgs = [
-            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-             "params": {"protocolVersion": "2025-06-18", "capabilities": {},
-                        "clientInfo": {"name": "test", "version": "0"}}},
-            {"jsonrpc": "2.0", "method": "notifications/initialized"},
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-            {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-             "params": {"name": "agy_ask", "arguments": {"prompt": "plan it",
-                                                         "cwd": str(self.project)}}},
-            {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-             "params": {"name": "agy_review", "arguments": {"paths": ["nope.py"],
-                                                            "cwd": str(self.project)}}},
-            {"jsonrpc": "2.0", "id": 5, "method": "tools/call",
-             "params": {"name": "agy_models", "arguments": {}}},
-        ]
-        stdin = "".join(json.dumps(m) + "\n" for m in msgs)
-        p = subprocess.Popen([sys.executable, str(SCRIPT), "serve"], cwd=self.project,
-                             env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True)
-        p.stdin.write(stdin)
-        p.stdin.flush()
-        replies = {}
-        while len(replies) < 5:
-            line = p.stdout.readline()
-            if not line:
-                self.fail(f"server exited early: {p.stderr.read()}")
-            r = json.loads(line)
-            replies[r["id"]] = r
-        p.stdin.close()
-        p.wait(timeout=10)
+class Client:
+    """A minimal MCP client over the server's stdin/stdout."""
 
-        self.assertEqual(replies[1]["result"]["protocolVersion"], "2025-06-18")
-        names = [t["name"] for t in replies[2]["result"]["tools"]]
-        self.assertEqual(names, ["agy_ask", "agy_review", "agy_models"])
-        ask = replies[3]["result"]
+    def __init__(self, cwd, env):
+        self.p = subprocess.Popen([sys.executable, str(SCRIPT), "serve"], cwd=cwd, env=env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True)
+        self.next_id = 0
+        self.notifications = []
+        self.call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                 "clientInfo": {"name": "test", "version": "0"}})
+        self.notify("notifications/initialized")
+
+    def notify(self, method, params=None):
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": method,
+                                       "params": params or {}}) + "\n")
+        self.p.stdin.flush()
+
+    def call(self, method, params=None):
+        self.next_id += 1
+        rid = self.next_id
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method,
+                                       "params": params or {}}) + "\n")
+        self.p.stdin.flush()
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise AssertionError(f"server exited early: {self.p.stderr.read()}")
+            msg = json.loads(line)
+            if "id" not in msg:
+                self.notifications.append(msg)
+            elif msg["id"] == rid:
+                return msg
+
+    def tool(self, name, arguments, meta=None):
+        params = {"name": name, "arguments": arguments}
+        if meta:
+            params["_meta"] = meta
+        return self.call("tools/call", params)["result"]
+
+    def close(self):
+        self.p.stdin.close()
+        self.p.wait(timeout=10)
+        self.p.stdout.close()
+        self.p.stderr.close()
+
+
+class McpTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.client = None
+
+    def tearDown(self):
+        if self.client:
+            self.client.close()
+        super().tearDown()
+
+    def start(self):
+        self.client = Client(self.project, self.env)
+        return self.client
+
+    def git_change(self):
+        g = lambda *a: subprocess.run(["git", *a], cwd=self.project, check=True,
+                                      capture_output=True)
+        g("init", "-q")
+        g("-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
+        g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+        (self.project / "app.py").write_text("print('changed')\n")
+
+    def test_protocol_roundtrip(self):
+        c = self.start()
+        names = [t["name"] for t in c.call("tools/list")["result"]["tools"]]
+        self.assertEqual(names, ["agy_ask", "agy_review", "agy_job", "agy_models"])
+        ask = c.tool("agy_ask", {"prompt": "plan it"})
         self.assertFalse(ask["isError"])
         self.assertIn("blocked", ask["content"][0]["text"])
-        review = replies[4]["result"]
+        self.assertNotIn("structuredContent", ask)
+        review = c.tool("agy_review", {"paths": ["nope.py"]})
         self.assertTrue(review["isError"])
         self.assertIn("do not exist", review["content"][0]["text"])
-        self.assertIn("fake-model-flash", replies[5]["result"]["content"][0]["text"])
+        models = c.tool("agy_models", {})
+        self.assertIn("fake-model-flash", models["content"][0]["text"])
+
+    def test_progress_notifications(self):
+        c = self.start()
+        c.tool("agy_ask", {"prompt": "plan it"}, meta={"progressToken": "tok-1"})
+        progress = [n["params"] for n in c.notifications if n["method"] == "notifications/progress"]
+        self.assertEqual([p["progressToken"] for p in progress], ["tok-1"] * len(progress))
+        self.assertIn("read_file app.py", [p["message"] for p in progress])
+        self.assertEqual([p["progress"] for p in progress], list(range(1, len(progress) + 1)))
+
+    def test_no_progress_without_token(self):
+        c = self.start()
+        c.tool("agy_ask", {"prompt": "plan it"})
+        self.assertEqual(c.notifications, [])
+
+    def test_structured_review(self):
+        self.git_change()
+        c = self.start()
+        r = c.tool("agy_review", {"diff_ref": "WORKING"})
+        self.assertFalse(r["isError"], r)
+        data = r["structuredContent"]
+        self.assertEqual([f["severity"] for f in data["findings"]], ["high", "low"])
+        self.assertEqual(data["findings"][0]["line"], 1)
+        self.assertEqual(data["conversation_id"], "conv-123")
+        self.assertIn("[high] app.py:1: fake problem", r["content"][0]["text"])
+
+    def test_background_job(self):
+        c = self.start()
+        started = c.tool("agy_ask", {"prompt": "plan it", "background": True})
+        job_id = started["structuredContent"]["job_id"]
+        done = c.tool("agy_job", {"job_id": job_id, "wait_seconds": 30})
+        self.assertFalse(done["isError"], done)
+        text = done["content"][0]["text"]
+        self.assertTrue(text.startswith(f"Job {job_id} (agy_ask) done"), text)
+        self.assertIn("blocked", text)
+
+    def test_cancel_background_job(self):
+        self.env["FAKE_AGY_SLEEP"] = "60"
+        c = self.start()
+        job_id = c.tool("agy_ask", {"prompt": "slow", "background": True})["structuredContent"]["job_id"]
+        running = c.tool("agy_job", {"job_id": job_id, "wait_seconds": 1})
+        self.assertEqual(running["structuredContent"]["status"], "running")
+        cancelled = c.tool("agy_job", {"job_id": job_id, "cancel": True})
+        self.assertEqual(cancelled["structuredContent"]["status"], "cancelled")
+        self.assertTrue(cancelled["isError"])
+
+    def test_unknown_job(self):
+        c = self.start()
+        r = c.tool("agy_job", {"job_id": "nope"})
+        self.assertTrue(r["isError"])
+        self.assertIn("unknown job_id", r["content"][0]["text"])
 
 
 if __name__ == "__main__":

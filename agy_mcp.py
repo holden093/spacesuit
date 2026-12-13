@@ -11,7 +11,7 @@ Zero dependencies: needs only python3 (3.9+), bwrap and agy.
 Usage:
     agy_mcp.py serve                      # MCP server over stdio
     agy_mcp.py ask "question" [--model M]
-    agy_mcp.py review src/a.py --diff main...HEAD [--focus "error handling"]
+    agy_mcp.py review src/a.py --diff main...HEAD [--focus "error handling"] [--no-structured]
     agy_mcp.py models
     agy_mcp.py check                      # verify the sandbox on this machine
 
@@ -40,9 +40,12 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
+MAX_JOBS = 20       # background jobs kept in memory
+MAX_JOB_WAIT = 50   # seconds agy_job may block, to stay under client timeouts
 MAX_PROMPT_BYTES = 120_000  # one argv string may not exceed 128 KiB on Linux
 EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"]
 DEFAULT_WRITABLE = ["~/.gemini", "~/.config/antigravity", "~/.cache/antigravity"]
@@ -152,6 +155,44 @@ def run_sandboxed(cfg: Config, cmd: list[str], cwd: Path, timeout: int,
     return proc.returncode, out, err
 
 
+def run_streaming(cfg: Config, cmd: list[str], cwd: Path, timeout: int,
+                  on_start=None, on_line=None) -> tuple[int, str, str]:
+    """Like run_sandboxed, but hands each stdout line to on_line as it arrives."""
+    argv = sandbox_argv(cfg, cwd, cmd)
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+    if on_start:
+        on_start(proc)
+    timed_out = threading.Event()
+
+    def expire():
+        timed_out.set()
+        kill(proc)
+
+    timer = threading.Timer(timeout, expire)
+    timer.daemon = True
+    timer.start()
+    err_parts: list[str] = []
+    err_reader = threading.Thread(target=lambda: err_parts.append(proc.stderr.read()), daemon=True)
+    err_reader.start()
+    out_lines = []
+    try:
+        for line in proc.stdout:
+            out_lines.append(line)
+            if on_line:
+                try:
+                    on_line(line)
+                except Exception:  # a progress callback must never break the run
+                    pass
+        proc.wait()
+    finally:
+        timer.cancel()
+        err_reader.join(timeout=5)
+    if timed_out.is_set():
+        raise AgyError(f"agy did not finish within {timeout}s and was stopped.")
+    return proc.returncode, "".join(out_lines), "".join(err_parts)
+
+
 def kill(proc: subprocess.Popen) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
@@ -177,15 +218,20 @@ def pick_model(cfg: Config, model: str | None) -> str | None:
 
 def agy_prompt(cfg: Config, prompt: str, cwd: Path, *, model: str | None = None,
                effort: str | None = None, conversation_id: str | None = None,
-               tool: str = "ask", on_start=None) -> dict:
-    """Run one headless agy prompt in plan mode inside the sandbox."""
+               json_schema: dict | None = None, tool: str = "ask", on_start=None,
+               on_progress=None) -> dict:
+    """Run one headless agy prompt in plan mode inside the sandbox.
+
+    on_progress(message) is called for each step agy starts, e.g. "read_file app.py".
+    With json_schema, agy must answer in that shape; the result's "structured" holds it.
+    """
     agy = cfg.require_agy()
     size = len(prompt.encode("utf-8"))
     if size > MAX_PROMPT_BYTES:
         raise AgyError(f"prompt is {size} bytes; the limit is {MAX_PROMPT_BYTES}. "
                        "Point agy at files instead of pasting their content.")
     model = pick_model(cfg, model)
-    cmd = [agy, f"--print={prompt}", "--mode", "plan", "--output-format", "json",
+    cmd = [agy, f"--print={prompt}", "--mode", "plan", "--output-format", "stream-json",
            "--print-timeout", f"{cfg.timeout}s", f"--settings={AGY_SETTINGS}"]
     # No --disable-slash-commands: agy 1.5.30 then ignores --mode plan. Prompts always
     # start with READ_ONLY_NOTE, so a caller cannot smuggle in a leading /command.
@@ -199,39 +245,80 @@ def agy_prompt(cfg: Config, prompt: str, cwd: Path, *, model: str | None = None,
         if not ID_RE.match(conversation_id):
             raise AgyError("conversation_id has unexpected characters")
         cmd.append(f"--conversation={conversation_id}")
+    if json_schema:
+        cmd.append(f"--json-schema={json.dumps(json_schema)}")
+
+    def on_line(line: str) -> None:
+        message = describe_step(line)
+        if message and on_progress:
+            on_progress(message)
 
     with cfg.slots:
+        if on_progress:
+            on_progress("agy started")
         started = time.monotonic()
-        rc, out, err = run_sandboxed(cfg, cmd, cwd, cfg.timeout + 30, on_start=on_start)
+        rc, out, err = run_streaming(cfg, cmd, cwd, cfg.timeout + 30, on_start, on_line)
         duration = time.monotonic() - started
     result = parse_envelope(rc, out, err)
     result.update(model=model, duration_s=round(duration, 1))
     log_call(cfg, tool=tool, cwd=str(cwd), model=model, prompt_chars=len(prompt),
-             status=result["status"], exit_code=rc, duration_s=result["duration_s"])
+             status=result["status"], exit_code=rc, duration_s=result["duration_s"],
+             structured=result["structured"] is not None)
     return result
 
 
-def parse_envelope(rc: int, out: str, err: str) -> dict:
-    """Read the documented --output-format json envelope, tolerating anything else."""
-    env = None
+STEP_PARAMS = ("CommandLine", "Path", "AbsolutePath", "Query", "SearchPath", "Url", "DirectoryPath")
+
+
+def describe_step(line: str) -> str | None:
+    """Turn one stream-json line into a short progress message, or None."""
     try:
-        env = json.loads(out)
+        event = json.loads(line)
     except ValueError:
-        lines = [l for l in out.strip().splitlines() if l.strip()]
-        if lines:
-            try:
-                env = json.loads(lines[-1])
-            except ValueError:
-                env = None
-    if not isinstance(env, dict):
-        # Not agy's JSON envelope: pass the text on, but never report it as a success.
+        return None
+    step = event.get("step_update") if isinstance(event, dict) else None
+    if not isinstance(step, dict) or step.get("state") != "ACTIVE":
+        return None
+    name = step.get("tool_name") or step.get("step_type") or "step"
+    params = (step.get("tool_info") or {}).get("parameters") or {}
+    detail = next((str(params[k]) for k in STEP_PARAMS if params.get(k)), "")
+    message = f"{name} {detail}".strip()
+    return message[:200]
+
+
+def parse_envelope(rc: int, out: str, err: str) -> dict:
+    """Read agy's final result: the stream-json "result" event or a plain json envelope."""
+    env = None
+    for line in reversed([l for l in out.splitlines() if l.strip()]):
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and obj.get("event") == "result" and isinstance(obj.get("result"), dict):
+            env = obj["result"]
+            break
+        if isinstance(obj, dict) and ("response" in obj or "status" in obj) and "event" not in obj:
+            env = obj
+            break
+    if env is None:
+        try:
+            whole = json.loads(out)
+            env = whole if isinstance(whole, dict) else None
+        except ValueError:
+            env = None
+    if env is None:
+        # Not agy's output format: pass the text on, but never report it as a success.
         env = {"response": out.strip(), "status": "UNPARSED_OUTPUT" if rc == 0 else "ERROR"}
     error = env.get("error")
+    structured = env.get("structured_output")
+    denied = [d.get("action") for d in env.get("denied_actions") or [] if isinstance(d, dict)]
     return {
         "status": str(env.get("status") or ("SUCCESS" if rc == 0 else "ERROR")),
         "response": env.get("response") or "",
+        "structured": structured if isinstance(structured, dict) else None,
         "conversation_id": env.get("conversation_id"),
         "error": error if isinstance(error, str) else (json.dumps(error) if error else None),
+        "denied": [d for d in denied if d],
         "exit_code": rc,
         "stderr": err.strip()[-2000:],
     }
@@ -269,15 +356,79 @@ def diff_command(cwd: Path, ref: str) -> str:
     return f"git diff {ref}"
 
 
+SEVERITIES = ["critical", "high", "medium", "low"]
+REVIEW_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["findings", "assessment"],
+    "properties": {
+        "findings": {"type": "array", "items": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["severity", "file", "line", "problem", "why", "fix"],
+            "properties": {
+                "severity": {"type": "string", "enum": SEVERITIES},
+                "file": {"type": "string", "description": "Path relative to the project root."},
+                "line": {"type": ["integer", "null"], "description": "First line of the problem, if known."},
+                "problem": {"type": "string", "description": "What is wrong."},
+                "why": {"type": "string", "description": "Why it matters."},
+                "fix": {"type": "string", "description": "Suggested fix."},
+            }}},
+        "assessment": {"type": "string", "description": "Two-sentence overall assessment."},
+    },
+}
+
+
 def agy_review(cfg: Config, cwd: Path, paths: list[str], diff_ref: str | None = None,
-               focus: str | None = None, **kw) -> dict:
+               focus: str | None = None, structured: bool = True, **kw) -> dict:
     if not paths and not diff_ref:
         raise AgyError("give at least one of paths or diff_ref")
     missing = [p for p in paths if not (cwd / p).exists()]
     if missing:
         raise AgyError(f"these paths do not exist under {cwd}: {', '.join(missing)}")
     diff_cmd = diff_command(cwd, diff_ref) if diff_ref else None
-    return agy_prompt(cfg, build_review_prompt(paths, diff_cmd, focus), cwd, tool="review", **kw)
+    r = agy_prompt(cfg, build_review_prompt(paths, diff_cmd, focus), cwd, tool="review",
+                   json_schema=REVIEW_SCHEMA if structured else None, **kw)
+    review = valid_review(r["structured"]) if structured else None
+    r["structured"] = review
+    if review is not None:
+        r["response"] = render_review(review)
+    return r
+
+
+def valid_review(data) -> dict | None:
+    """Keep agy's structured review only if it has the documented shape; sort by severity."""
+    if not isinstance(data, dict) or not isinstance(data.get("findings"), list):
+        return None
+    findings = []
+    for f in data["findings"]:
+        if not isinstance(f, dict) or not isinstance(f.get("problem"), str):
+            return None
+        severity = f.get("severity") if f.get("severity") in SEVERITIES else "medium"
+        line = f.get("line") if isinstance(f.get("line"), int) else None
+        findings.append({"severity": severity, "file": str(f.get("file") or ""), "line": line,
+                         "problem": f["problem"], "why": str(f.get("why") or ""),
+                         "fix": str(f.get("fix") or "")})
+    findings.sort(key=lambda f: SEVERITIES.index(f["severity"]))
+    return {"findings": findings, "assessment": str(data.get("assessment") or "")}
+
+
+def render_review(review: dict) -> str:
+    findings = review["findings"]
+    if not findings:
+        lines = ["No significant problems found."]
+    else:
+        lines = [f"Findings ({len(findings)}):", ""]
+        for n, f in enumerate(findings, 1):
+            where = f["file"] + (f":{f['line']}" if f["line"] else "")
+            lines.append(f"{n}. [{f['severity']}] {where}: {f['problem']}")
+            if f["why"]:
+                lines.append(f"   Why: {f['why']}")
+            if f["fix"]:
+                lines.append(f"   Fix: {f['fix']}")
+    if review["assessment"]:
+        lines += ["", f"Assessment: {review['assessment']}"]
+    return "\n".join(lines)
 
 
 def agy_models(cfg: Config, cwd: Path) -> str:
@@ -299,6 +450,9 @@ def format_result(r: dict) -> str:
     text = r["response"].strip() or "(agy returned no answer)"
     if r.get("error"):
         text += f"\n\nagy error: {r['error']}"
+    if r.get("denied"):
+        text += ("\n\nagy was refused these actions (not on the read-only allow-list): "
+                 + ", ".join(r["denied"]))
     meta = [f"status: {r['status']}"]
     if r.get("model"):
         meta.append(f"model: {r['model']}")
@@ -331,6 +485,9 @@ _COMMON = {
     "model": {"type": "string", "description": "agy model id (see agy_models). Omit for the default."},
     "effort": {"type": "string", "enum": EFFORTS, "description": "Reasoning effort, if the model supports it."},
     "cwd": {"type": "string", "description": "Project directory agy works in. Defaults to the server's directory."},
+    "background": {"type": "boolean", "description": (
+        "Return a job_id at once instead of waiting for agy. Get progress and the answer "
+        "with agy_job. Use it for long tasks.")},
 }
 _ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": True}
 TOOLS = [
@@ -347,8 +504,10 @@ TOOLS = [
     },
     {
         "name": "agy_review",
-        "description": ("Have an Antigravity (agy) agent review files and/or a git diff and report "
-                        "problems by severity. Read-only. Slow: often 1 to several minutes."),
+        "description": ("Have an Antigravity (agy) agent review files and/or a git diff. Returns "
+                        "findings sorted by severity (critical, high, medium, low), each with file, "
+                        "line, problem, why and fix, also as structured data. Read-only. Slow: often "
+                        "1 to several minutes."),
         "inputSchema": {"type": "object", "properties": {
             "paths": {"type": "array", "items": {"type": "string"},
                       "description": "Files or directories to review, relative to cwd."},
@@ -356,8 +515,22 @@ TOOLS = [
                          "description": ("Review a git diff: 'WORKING' for uncommitted changes, a ref "
                                          "like 'main', or a range like 'main...HEAD'.")},
             "focus": {"type": "string", "description": "What to concentrate on, e.g. 'concurrency'."},
+            "structured": {"type": "boolean", "description": (
+                "Return findings as structured data (default true). Set false for a free-text review.")},
             **_COMMON}},
         "annotations": {"title": "Review with Antigravity", **_ANNOTATIONS},
+    },
+    {
+        "name": "agy_job",
+        "description": ("Check a background agy job started with background=true: its progress, or "
+                        "its answer when done. Can also cancel it."),
+        "inputSchema": {"type": "object", "properties": {
+            "job_id": {"type": "string"},
+            "wait_seconds": {"type": "integer", "minimum": 0, "maximum": MAX_JOB_WAIT,
+                             "description": f"Wait up to this long for the job to finish (max {MAX_JOB_WAIT})."},
+            "cancel": {"type": "boolean", "description": "Stop the job."}},
+            "required": ["job_id"]},
+        "annotations": {"title": "Antigravity background job", **_ANNOTATIONS},
     },
     {
         "name": "agy_models",
@@ -368,7 +541,23 @@ TOOLS = [
 ]
 INSTRUCTIONS = ("Read-only access to Antigravity (agy) agents for second opinions: planning, "
                 "research and code review. agy reads the project itself, so pass file paths, not "
-                "file contents. Calls are slow and use the user's Antigravity quota.")
+                "file contents. Calls are slow and use the user's Antigravity quota. For long "
+                "tasks, pass background=true and poll agy_job.")
+
+
+class Job:
+    def __init__(self, job_id: str, tool: str) -> None:
+        self.id = job_id
+        self.tool = tool
+        self.status = "running"          # running, done, failed, cancelled
+        self.started = time.monotonic()
+        self.steps: list[str] = []
+        self.result: dict | None = None
+        self.proc: subprocess.Popen | None = None
+        self.finished = threading.Event()
+
+    def elapsed(self) -> int:
+        return int(time.monotonic() - self.started)
 
 
 class Server:
@@ -377,6 +566,7 @@ class Server:
         self.lock = threading.Lock()
         self.running: dict = {}   # request id -> Popen
         self.cancelled: set = set()
+        self.jobs: dict[str, Job] = {}
 
     def send(self, msg: dict) -> None:
         with self.lock:
@@ -410,6 +600,9 @@ class Server:
                 self.handle(msg)
         for proc in list(self.running.values()):
             kill(proc)
+        for job in list(self.jobs.values()):
+            if job.proc:
+                kill(job.proc)
 
     def handle(self, msg: dict) -> None:
         method, rid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
@@ -433,35 +626,129 @@ class Server:
         elif method == "tools/list":
             self.reply(rid, {"tools": TOOLS})
         elif method == "tools/call":
-            self.reply(rid, self.call_tool(rid, params.get("name"), params.get("arguments") or {}))
+            token = (params.get("_meta") or {}).get("progressToken")
+            self.reply(rid, self.call_tool(rid, params.get("name"), params.get("arguments") or {}, token))
         else:
             self.reply(rid, error={"code": -32601, "message": f"method not found: {method}"})
 
-    def call_tool(self, rid, name: str, args: dict) -> dict:
-        def track(proc):
-            self.running[rid] = proc
+    def progress_sender(self, rid, token):
+        """Return an on_progress callback that sends MCP progress notifications, or None."""
+        if token is None:
+            return None
+        count = [0]
+
+        def send(message: str) -> None:
+            if rid in self.cancelled:
+                return
+            count[0] += 1
+            self.send({"jsonrpc": "2.0", "method": "notifications/progress",
+                       "params": {"progressToken": token, "progress": count[0], "message": message}})
+        return send
+
+    def call_tool(self, rid, name: str, args: dict, token=None) -> dict:
         try:
-            cwd = resolve_cwd(args.get("cwd"))
-            kw = {"model": args.get("model"), "effort": args.get("effort"), "on_start": track}
-            if name == "agy_ask":
-                r = agy_prompt(self.cfg, READ_ONLY_NOTE + str(args.get("prompt", "")), cwd,
-                               conversation_id=args.get("conversation_id"), **kw)
-            elif name == "agy_review":
-                paths = args.get("paths") or []
-                if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
-                    raise AgyError("paths must be a list of strings")
-                r = agy_review(self.cfg, cwd, paths, args.get("diff_ref"), args.get("focus"), **kw)
-            elif name == "agy_models":
-                return text_result(agy_models(self.cfg, cwd))
-            else:
+            if name == "agy_job":
+                return self.job_tool(args)
+            if name == "agy_models":
+                return text_result(agy_models(self.cfg, resolve_cwd(args.get("cwd"))))
+            if name not in ("agy_ask", "agy_review"):
                 return text_result(f"unknown tool: {name}", error=True)
-            return text_result(format_result(r), error=is_failure(r))
+            if args.get("background"):
+                return self.start_job(name, args)
+
+            def track(proc):
+                self.running[rid] = proc
+            try:
+                return run_tool(self.cfg, name, args, track, self.progress_sender(rid, token))
+            finally:
+                self.running.pop(rid, None)
         except AgyError as e:
             return text_result(str(e), error=True)
         except Exception as e:  # keep the server alive; report the bug to the caller
             return text_result(f"agy-mcp internal error: {type(e).__name__}: {e}", error=True)
-        finally:
-            self.running.pop(rid, None)
+
+    # ----- background jobs
+
+    def start_job(self, name: str, args: dict) -> dict:
+        resolve_cwd(args.get("cwd"))  # fail now, not inside the job, on a bad cwd
+        with self.lock:
+            done = [j for j in self.jobs.values() if j.status != "running"]
+            for old in sorted(done, key=lambda j: j.started)[:max(0, len(self.jobs) - MAX_JOBS + 1)]:
+                del self.jobs[old.id]
+            if len(self.jobs) >= MAX_JOBS:
+                raise AgyError(f"{MAX_JOBS} jobs are still running. Wait for one, or cancel one.")
+            job = Job(uuid.uuid4().hex[:12], name)
+            self.jobs[job.id] = job
+
+        def track(proc):
+            job.proc = proc
+
+        def work():
+            try:
+                result = run_tool(self.cfg, name, args, track, job.steps.append)
+            except AgyError as e:
+                result = text_result(str(e), error=True)
+            except Exception as e:
+                result = text_result(f"agy-mcp internal error: {type(e).__name__}: {e}", error=True)
+            job.proc = None
+            if job.status == "running":
+                job.result = result
+                job.status = "failed" if result.get("isError") else "done"
+            job.finished.set()
+
+        threading.Thread(target=work, daemon=True).start()
+        text = (f"Started background job {job.id} ({name}). Call agy_job with job_id "
+                f"\"{job.id}\" to get its progress and, when it is done, its answer.")
+        return {**text_result(text), "structuredContent": {"job_id": job.id, "status": "running"}}
+
+    def job_tool(self, args: dict) -> dict:
+        job = self.jobs.get(str(args.get("job_id", "")))
+        if job is None:
+            raise AgyError("unknown job_id. Jobs live only as long as this server process, "
+                           f"and only the latest {MAX_JOBS} are kept.")
+        if args.get("cancel") and job.status == "running":
+            job.status = "cancelled"
+            if job.proc:
+                kill(job.proc)
+            job.finished.wait(timeout=10)
+        wait = args.get("wait_seconds") or 0
+        if job.status == "running" and isinstance(wait, int) and wait > 0:
+            job.finished.wait(timeout=min(wait, MAX_JOB_WAIT))
+        if job.status in ("done", "failed") and job.result is not None:
+            result = dict(job.result)
+            header = f"Job {job.id} ({job.tool}) {job.status} after {job.elapsed()}s.\n\n"
+            result["content"] = [{"type": "text", "text": header + result["content"][0]["text"]}]
+            return result
+        recent = job.steps[-8:]
+        text = f"Job {job.id} ({job.tool}) is {job.status} ({job.elapsed()}s)."
+        if job.status == "running":
+            text += " Call agy_job again later for the answer."
+        if recent:
+            text += "\nLatest steps:\n" + "\n".join(f"- {m}" for m in recent)
+        return {**text_result(text, error=job.status == "cancelled"),
+                "structuredContent": {"job_id": job.id, "status": job.status,
+                                      "elapsed_s": job.elapsed(), "latest_steps": recent}}
+
+
+def run_tool(cfg: Config, name: str, args: dict, on_start=None, on_progress=None) -> dict:
+    """Run agy_ask or agy_review and build the MCP tool result."""
+    cwd = resolve_cwd(args.get("cwd"))
+    kw = {"model": args.get("model"), "effort": args.get("effort"),
+          "on_start": on_start, "on_progress": on_progress}
+    if name == "agy_ask":
+        r = agy_prompt(cfg, READ_ONLY_NOTE + str(args.get("prompt", "")), cwd,
+                       conversation_id=args.get("conversation_id"), **kw)
+    else:
+        paths = args.get("paths") or []
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+            raise AgyError("paths must be a list of strings")
+        r = agy_review(cfg, cwd, paths, args.get("diff_ref"), args.get("focus"),
+                       structured=args.get("structured", True) is not False, **kw)
+    result = text_result(format_result(r), error=is_failure(r))
+    if r.get("structured") is not None:
+        result["structuredContent"] = {**r["structured"], "model": r.get("model"),
+                                       "conversation_id": r.get("conversation_id")}
+    return result
 
 
 def text_result(text: str, error: bool = False) -> dict:
@@ -524,9 +811,12 @@ def main(argv: list[str] | None = None) -> int:
     p_rev.add_argument("paths", nargs="*")
     p_rev.add_argument("--diff", dest="diff_ref", help="WORKING, a ref, or a range like main...HEAD")
     p_rev.add_argument("--focus")
+    p_rev.add_argument("--no-structured", dest="structured", action="store_false",
+                       help="free-text review instead of structured findings")
     for p in (p_ask, p_rev):
         p.add_argument("--model")
         p.add_argument("--effort", choices=EFFORTS)
+        p.add_argument("--quiet", action="store_true", help="do not print agy's steps to stderr")
     for p in (p_ask, p_rev, sub.choices["models"], sub.choices["check"]):
         p.add_argument("--cwd")
     a = ap.parse_args(argv)
@@ -542,11 +832,13 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "models":
             print(agy_models(cfg, cwd))
             return 0
+        progress = None if a.quiet else (lambda m: print(f"agy: {m}", file=sys.stderr, flush=True))
         if a.cmd == "ask":
             r = agy_prompt(cfg, READ_ONLY_NOTE + a.prompt, cwd, model=a.model, effort=a.effort,
-                           conversation_id=a.conversation)
+                           conversation_id=a.conversation, on_progress=progress)
         else:
-            r = agy_review(cfg, cwd, a.paths, a.diff_ref, a.focus, model=a.model, effort=a.effort)
+            r = agy_review(cfg, cwd, a.paths, a.diff_ref, a.focus, structured=a.structured,
+                           model=a.model, effort=a.effort, on_progress=progress)
         print(format_result(r))
         return 1 if is_failure(r) else 0
     except AgyError as e:
