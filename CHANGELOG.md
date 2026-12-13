@@ -9,7 +9,9 @@
 - The sandbox is in its own module, `agy_sandbox.py`.
 - The check also tests the `models` and `usage` subcommands, the exit code of `agy --help`, and the keyring filter.
 - The D-Bus bus path follows `XDG_RUNTIME_DIR`. `AGY_MCP_DBUS_LOG` logs the D-Bus calls of agy.
-- A bad `AGY_MCP_*` setting gives a clear error, also for `serve`.
+- A bad `AGY_MCP_*` setting gives a clear error at start, also for `serve`. An unknown `AGY_MCP_DBUS` value is an error, not an open bus. A default model that `AGY_MCP_MODELS` does not allow is an error.
+- When agy refuses a command, the error names the command.
+- The check does not stop at a hidden path that it cannot read, for example a root-only `/run/podman`.
 - CI on GitHub Actions, with a test against a real Codex. New: `AGENTS.md`, `docs/DESIGN.md`, and a shorter `README.md`.
 - The minimum Python version is 3.11.
 

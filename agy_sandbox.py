@@ -51,6 +51,8 @@ PROJECT_MAX_DEPTH = 6
 PROJECT_MAX_ENTRIES = 20_000
 PROJECT_MAX_HIDDEN = 200
 
+DBUS_MODES = ("filter", "keyring", "open", "off")
+
 # Only these environment variables reach agy (plus LC_* and AGY_MCP_PASS_ENV).
 ENV_KEEP = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TERM", "TZ",
             "http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
@@ -91,7 +93,11 @@ class SandboxConfig:
         # agy keeps its login in the system keyring and reads it over the D-Bus session bus.
         runtime = env("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
         bus = Path(runtime) / "bus"
-        self.dbus_mode = env("AGY_MCP_DBUS", "filter")  # filter | keyring | open | off
+        self.dbus_mode = env("AGY_MCP_DBUS", "filter")
+        if self.dbus_mode not in DBUS_MODES:
+            # Never fall back to the open bus on a typo.
+            raise AgyError(f"AGY_MCP_DBUS={self.dbus_mode!r} is not known. Use one of: "
+                           f"{', '.join(DBUS_MODES)}.")
         self.dbus = bus if self.dbus_mode != "off" and bus.exists() else None
         self.dbus_proxy = env("AGY_MCP_DBUS_PROXY") or shutil.which("xdg-dbus-proxy")
         # Debug aid: a file where the filter writes each D-Bus message that agy sends.
@@ -135,19 +141,25 @@ class SandboxConfig:
 # --------------------------------------------------------------------------- run in the sandbox
 
 _empty_file: str | None = None
+_empty_lock = threading.Lock()
 
 
 def empty_file() -> str:
     """A private, empty, read-only file to mount over a hidden file. /dev/null does not
     work for this: mounts in the sandbox are nodev, so opening it fails."""
     global _empty_file
-    if _empty_file is None or not os.path.isfile(_empty_file) or os.path.getsize(_empty_file):
-        fd, path = tempfile.mkstemp(prefix="agy-mcp-empty-")
-        os.close(fd)
-        os.chmod(path, 0o400)
-        atexit.register(lambda: os.path.exists(path) and os.unlink(path))
-        _empty_file = path
-    return _empty_file
+    with _empty_lock:
+        try:
+            usable = _empty_file is not None and os.stat(_empty_file).st_size == 0
+        except OSError:
+            usable = False  # removed, for example by a /tmp cleaner
+        if not usable:
+            fd, path = tempfile.mkstemp(prefix="agy-mcp-empty-")
+            os.close(fd)
+            os.chmod(path, 0o400)
+            atexit.register(lambda: os.path.exists(path) and os.unlink(path))
+            _empty_file = path
+        return _empty_file
 
 
 def sandbox_argv(cfg: SandboxConfig, cwd: Path, cmd: list[str], bus: Path | None = None,
@@ -159,7 +171,8 @@ def sandbox_argv(cfg: SandboxConfig, cwd: Path, cmd: list[str], bus: Path | None
     3. Read-only: agy itself, agy's state folders, the project.
     4. Writable: agy's conversation, log and cache folders.
     5. Read-only again: agy's settings and code inside those writable folders.
-    6. Hidden: credential paths and container sockets, last, so nothing above shows them.
+    6. Hidden: credential paths and container sockets, so nothing above shows them.
+    7. Hidden: secret files in the project (find_project_hidden), last.
     """
     if not cfg.bwrap:
         raise AgyError("bwrap (bubblewrap) not found. Install it or set AGY_MCP_BWRAP.")
@@ -243,28 +256,36 @@ def dbus_filter(cfg: SandboxConfig):
         yield cfg.dbus
         return
     tmp = Path(tempfile.mkdtemp(prefix="agy-mcp-bus-"))
-    sock = tmp / "bus"
-    ready_r, ready_w = os.pipe()
-    with open(cfg.dbus_log, "a") if cfg.dbus_log else open(os.devnull, "w") as log:
-        proxy = subprocess.Popen(
-            [cfg.dbus_proxy, f"--fd={ready_w}", f"unix:path={cfg.dbus}", str(sock), "--filter",
-             *dbus_rules(cfg.dbus_mode), *(["--log"] if cfg.dbus_log else [])],
-            pass_fds=(ready_w,), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            start_new_session=True)
-    os.close(ready_w)
+    ready_r = ready_w = -1
+    proxy = None
     try:
+        sock = tmp / "bus"
+        ready_r, ready_w = os.pipe()
+        with open(cfg.dbus_log, "a") if cfg.dbus_log else open(os.devnull, "w") as log:
+            proxy = subprocess.Popen(
+                [cfg.dbus_proxy, f"--fd={ready_w}", f"unix:path={cfg.dbus}", str(sock), "--filter",
+                 *dbus_rules(cfg.dbus_mode), *(["--log"] if cfg.dbus_log else [])],
+                pass_fds=(ready_w,), stdin=subprocess.DEVNULL, stdout=log,
+                stderr=subprocess.STDOUT, start_new_session=True)
+        os.close(ready_w)
+        ready_w = -1
         ok, _, _ = select.select([ready_r], [], [], 10)
         if not ok or not os.read(ready_r, 1):
             raise AgyError("xdg-dbus-proxy did not start. Set AGY_MCP_DBUS=open to run without "
                            "the filter, or AGY_MCP_DBUS=off to give agy no D-Bus access.")
         yield sock
+    except OSError as e:
+        raise AgyError(f"could not start the D-Bus filter: {e}") from e
     finally:
-        os.close(ready_r)  # the proxy stops when this end closes
-        try:
-            proxy.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proxy.kill()
-            proxy.wait()
+        for fd in (ready_w, ready_r):
+            if fd >= 0:
+                os.close(fd)  # the proxy stops when the read end closes
+        if proxy is not None:
+            try:
+                proxy.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proxy.kill()
+                proxy.wait()
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -382,7 +403,8 @@ def find_project_hidden(cfg: SandboxConfig, cwd: Path) -> tuple[list[Path], bool
     def matches(name: str, patterns: list[str]) -> bool:
         return any(fnmatch.fnmatchcase(name, pat) for pat in patterns)
 
-    found: list[Path] = []
+    found: dict[Path, None] = {}   # ordered, and no duplicates
+    truncated = False
     seen = 0
     queue = collections.deque([(cwd, 0)])
     while queue:
@@ -394,34 +416,46 @@ def find_project_hidden(cfg: SandboxConfig, cwd: Path) -> tuple[list[Path], bool
         for e in entries:
             seen += 1
             if seen > PROJECT_MAX_ENTRIES:
-                return found, True
+                return _outermost(found), True
             path = Path(e.path)
-            if matches(e.name, cfg.project_hide) and not matches(e.name, cfg.project_keep):
-                if e.is_symlink():
-                    # A link to a file in the project: hide that file. A link to a place
-                    # outside the project: the rules for that place apply.
-                    target = path.resolve()
-                    if cwd in target.parents and target.exists() and target not in found:
-                        found.append(target)
-                elif e.is_dir(follow_symlinks=False) or e.is_file(follow_symlinks=False):
-                    found.append(path)
-                if len(found) >= PROJECT_MAX_HIDDEN:
-                    return found, True
-                continue
-            if e.is_dir(follow_symlinks=False) and e.name not in PROJECT_PRUNE:
-                if depth + 1 >= PROJECT_MAX_DEPTH:
-                    return found, True  # too deep to search all of it
-                queue.append((path, depth + 1))
-    return found, False
+            try:
+                if matches(e.name, cfg.project_hide) and not matches(e.name, cfg.project_keep):
+                    if e.is_symlink():
+                        # A link to a file or folder in the project: hide what it points to.
+                        # A link to a place outside the project: the rules for that place apply.
+                        target = path.resolve()
+                        if cwd in target.parents and (target.is_file() or target.is_dir()):
+                            found[target] = None
+                    elif e.is_dir(follow_symlinks=False) or e.is_file(follow_symlinks=False):
+                        found[path] = None  # FIFOs, sockets and devices stay as they are
+                    if len(found) >= PROJECT_MAX_HIDDEN:
+                        return _outermost(found), True
+                    continue  # never search inside a hidden folder
+                if e.is_dir(follow_symlinks=False) and e.name not in PROJECT_PRUNE:
+                    if depth + 1 >= PROJECT_MAX_DEPTH:
+                        truncated = True  # skip only this deep branch
+                    else:
+                        queue.append((path, depth + 1))
+            except OSError:
+                continue  # for example a symlink loop, or an entry that disappeared
+    return _outermost(found), truncated
+
+
+def _outermost(found) -> list[Path]:
+    """Drop paths inside another hidden folder: that folder is empty already, and a mount
+    inside it would show the name of the hidden file."""
+    paths = list(found)
+    return [p for p in paths if not any(q in p.parents for q in paths)]
 
 
 # --------------------------------------------------------------------------- self-check
 
 def probe(sb: SandboxConfig, cwd: Path, label: str, script: str, *args: str,
-          want_ok: bool = True) -> tuple:
+          want_ok: bool = True, project_hidden=()) -> tuple:
     """Run a shell script in the sandbox. ok is True when its success matches want_ok."""
     try:
-        rc, out, err = run_sandboxed(sb, ["sh", "-c", script, "probe", *args], cwd, 30)
+        rc, out, err = run_sandboxed(sb, ["sh", "-c", script, "probe", *args], cwd, 30,
+                                     project_hidden=project_hidden)
     except AgyError as e:
         return (False, label, str(e))
     return ((rc == 0) == want_ok, label, (out + err).strip()[:200])
@@ -483,10 +517,13 @@ def check_sandbox(cfg: SandboxConfig, cwd: Path) -> list[tuple]:
         elif r.is_file():
             probe_(f"agy cannot change {r}", ': >> "$1"', str(r), want_ok=False)
     for h in cfg.hidden:
-        if h.is_dir() and any(h.iterdir()):
-            probe_(f"hidden: {h}", '[ -z "$(ls -A "$1")" ]', str(h))
-        elif h.is_file() and h.stat().st_size > 0:
-            probe_(f"hidden: {h}", '[ ! -s "$1" ]', str(h))
+        try:
+            if h.is_dir() and any(h.iterdir()):
+                probe_(f"hidden: {h}", '[ -z "$(ls -A "$1")" ]', str(h))
+            elif h.is_file() and h.stat().st_size > 0:
+                probe_(f"hidden: {h}", '[ ! -s "$1" ]', str(h))
+        except OSError:
+            pass  # not readable by this user (for example a root-only socket folder), so not by agy
 
     os.environ["AGY_MCP_ENV_PROBE"] = "visible"
     try:
@@ -521,11 +558,11 @@ def check_sandbox(cfg: SandboxConfig, cwd: Path) -> list[tuple]:
                          "Install xdg-dbus-proxy to filter it."))
     hidden, truncated = find_project_hidden(cfg, cwd)
     if hidden:
-        test = '[ -z "$(ls -A "$1" 2>/dev/null)" ] && [ ! -s "$1" ]'
-        rc, out, err = run_sandboxed(cfg, ["sh", "-c", test, "probe", str(hidden[0])], cwd, 30,
-                                     project_hidden=hidden)
-        results.append((rc == 0, f"secret files in the project are hidden ({len(hidden)}, for "
-                        f"example {hidden[0].relative_to(cwd)})", (out + err).strip()[:200]))
+        first = hidden[0]
+        label = (f"secret files in the project are hidden ({len(hidden)}, for example "
+                 f"{first.relative_to(cwd)})")
+        test = '[ -z "$(ls -A "$1")" ]' if first.is_dir() else '[ ! -s "$1" ]'
+        results.append(probe(cfg, cwd, label, test, str(first), project_hidden=hidden))
     if truncated:
         results.append(("warn", "the search for secret files in the project stopped at a limit",
                         "The project is very large or very deep, so some secret files deep in it "

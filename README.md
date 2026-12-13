@@ -92,7 +92,7 @@ All settings are optional environment variables. Put them in the configuration o
 | "agy not found" | Run `agy` one time in a terminal. Make sure that `~/.local/bin/agy` exists. |
 | agy asks you to sign in, but only through agy-mcp | agy cannot get to the keyring. Run `check` and read the D-Bus lines. |
 | "Use a project folder" | Start your agent in a project folder, not in your home folder. |
-| "agy returned no answer", with a notice about a permission | agy tried a command that is not on the read-only allow-list. Ask again in different words. |
+| "agy returned no answer", with a notice about a permission | agy tried a command that is not on the read-only allow-list. The message names the command. Ask again, and tell agy to avoid that command. |
 
 ## Development
 

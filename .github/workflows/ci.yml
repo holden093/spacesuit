@@ -17,10 +17,10 @@ jobs:
       matrix:
         python: ["3.11", "3.14"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0   # the installer tests read older releases from the git history
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - name: Install the sandbox tools
@@ -37,13 +37,13 @@ jobs:
     # A real Codex reads the configuration that the installer writes.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
       - name: Install Codex
@@ -75,9 +75,9 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Check the version
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          grep -q "^VERSION = \"$tag\"" agy_mcp.py
-          grep -q "^## $tag" CHANGELOG.md
+          grep -Fqx "VERSION = \"$tag\"" agy_mcp.py
+          grep -Fqx "## $tag" CHANGELOG.md

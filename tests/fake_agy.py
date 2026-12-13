@@ -94,6 +94,11 @@ if fmt == "stream-json":
     time.sleep(float(os.environ.get("FAKE_AGY_SLEEP", "0")))
     emit({"event": "step_update", "step_update": {"step_index": 1, "state": "DONE",
           "step_type": "tool", "tool_name": "read_file"}})
+    if os.environ.get("FAKE_AGY_DENY"):
+        emit({"event": "step_update", "step_update": {"step_index": 2, "state": "ACTIVE",
+              "step_type": "tool", "tool_name": "run_command", "tool_info": {
+                  "name": "run_command", "parameters": {"CommandLine": os.environ["FAKE_AGY_DENY"]}}}})
+        result.update(response="", denied_actions=[{"action": "command"}])
     emit({"event": "result", "result": result})
 else:
     time.sleep(float(os.environ.get("FAKE_AGY_SLEEP", "0")))

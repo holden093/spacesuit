@@ -69,18 +69,36 @@ def _home_bin(name: str) -> str | None:
     return str(p) if os.access(p, os.X_OK) else None
 
 
+def _positive_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, str(default))
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise AgyError(f"{name}={raw!r} must be a whole number of 1 or more.")
+    return value
+
+
 class Config(SandboxConfig):
     def __init__(self) -> None:
         super().__init__()
         env = os.environ.get
         self.agy = env("AGY_MCP_AGY") or shutil.which("agy") or _home_bin("agy")
-        self.timeout = int(env("AGY_MCP_TIMEOUT", "600"))
+        self.timeout = _positive_int("AGY_MCP_TIMEOUT", 600)
         self.models = [m.strip() for m in env("AGY_MCP_MODELS", "").split(",") if m.strip()]
         self.default_model = env("AGY_MCP_DEFAULT_MODEL") or None
         self.tool_models = parse_tool_models(env("AGY_MCP_TOOL_MODELS", ""))
+        # Find a default that the allow-list refuses now, not at the first call.
+        defaults = {"AGY_MCP_DEFAULT_MODEL": self.default_model,
+                    **{f"AGY_MCP_TOOL_MODELS ({t})": m for t, m in self.tool_models.items()}}
+        for name, model in defaults.items():
+            if model and self.models and model not in self.models:
+                raise AgyError(f"{name} is {model!r}, but AGY_MCP_MODELS allows only: "
+                               f"{', '.join(self.models)}")
         self.log_path = Path(os.path.expanduser(
             env("AGY_MCP_LOG", "~/.local/state/agy-mcp/calls.jsonl")))
-        self.slots = threading.BoundedSemaphore(max(1, int(env("AGY_MCP_MAX_CONCURRENT", "2"))))
+        self.slots = threading.BoundedSemaphore(_positive_int("AGY_MCP_MAX_CONCURRENT", 2))
 
 
     def require_agy(self) -> str:
@@ -165,8 +183,12 @@ def agy_prompt(cfg: Config, prompt: str, cwd: Path, *, model: str | None = None,
     if json_schema:
         cmd.append(f"--json-schema={json.dumps(json_schema)}")
 
+    last_command: list[str] = []
+
     def on_line(line: str) -> None:
         message = describe_step(line)
+        if message and message.startswith("run_command "):
+            last_command[:] = [message.removeprefix("run_command ")]
         if message and on_progress:
             on_progress(message)
 
@@ -185,6 +207,9 @@ def agy_prompt(cfg: Config, prompt: str, cwd: Path, *, model: str | None = None,
         duration = time.monotonic() - started
     result = parse_envelope(rc, out, err)
     result.update(model=model, duration_s=round(duration, 1))
+    if "command" in result["denied"] and last_command:
+        # agy stops at its first refused command, so the last one that it started is it.
+        result["refused_command"] = last_command[0]
     log_call(cfg, tool=tool, cwd=str(cwd), model=model, prompt_chars=len(prompt),
              status=result["status"], exit_code=rc, duration_s=result["duration_s"],
              structured=result["structured"] is not None)
@@ -399,6 +424,10 @@ def format_result(r: dict) -> str:
     if r.get("denied"):
         text += ("\n\nagy was refused these actions (not on the read-only allow-list): "
                  + ", ".join(r["denied"]))
+        if r.get("refused_command"):
+            text += (f"\nThe refused command was: {r['refused_command']}\nAllowed are only these "
+                     f"commands, with no pipes, `&&`, or redirection: {', '.join(ALLOWED_COMMANDS)}. "
+                     "Ask again, and tell agy to avoid that command.")
     meta = [f"status: {r['status']}"]
     if r.get("model"):
         meta.append(f"model: {r['model']}")

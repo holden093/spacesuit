@@ -1,5 +1,5 @@
 ---
-description: Get a second opinion from an Antigravity (agy) model on a plan, a design question, or a code change. Read-only; it cannot change files. To choose an agy model (e.g. gemini-4-carbon-medium), name it in the prompt; do not set the subagent's model option, which only takes OpenCode models.
+description: Get a second opinion from an Antigravity (agy) model on a plan, a design question, or a code change. Read-only; it cannot change files. To choose an agy model, name it in the prompt; do not set the subagent's model option, which only takes OpenCode models.
 mode: subagent
 permissions:
   # Last matching rule wins: deny everything, then allow only what this agent needs.

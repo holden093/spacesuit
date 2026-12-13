@@ -29,9 +29,11 @@ class Base(unittest.TestCase):
             "AGY_MCP_WRITABLE": str(self.state),
             "AGY_MCP_LOG": str(t / "calls.jsonl"),
             "FAKE_AGY_STATE": str(self.state),
+            # Independent of the D-Bus of this machine. DbusFilterTests uses a private bus.
+            "AGY_MCP_DBUS": "off",
             "AGY_MCP_PASS_ENV": "FAKE_AGY_STATE,FAKE_AGY_SLEEP,FAKE_AGY_OUTSIDE,FAKE_AGY_STATUS,"
                                 "FAKE_AGY_EXIT,FAKE_AGY_HELP_FLAGS,FAKE_AGY_HELP_SUBCOMMANDS,"
-                                "FAKE_AGY_HELP_EXIT,FAKE_AGY_READ",
+                                "FAKE_AGY_HELP_EXIT,FAKE_AGY_READ,FAKE_AGY_DENY",
             "FAKE_AGY_OUTSIDE": str(ROOT / "README.md"),
             "AGY_TEST_SECRET": "s3cret",
         }
@@ -57,6 +59,40 @@ class SandboxTests(Base):
         p = self.cli("check")
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn("[FAIL] bwrap starts", p.stdout)
+
+    def test_check_skips_hidden_paths_that_it_cannot_read(self):
+        locked = Path(self.tmp.name) / "locked"
+        (locked / "inside").mkdir(parents=True)
+        locked.chmod(0)
+        try:
+            self.env["AGY_MCP_HIDE"] = str(locked)
+            p = self.cli("check")
+            self.assertNotIn("Traceback", p.stderr)
+            self.assertNotIn("[FAIL]", p.stdout)
+        finally:
+            locked.chmod(0o700)
+
+    def test_check_with_secret_files_in_the_project(self):
+        (self.project / ".env").write_text("API_KEY=s3cret\n")
+        (self.project / "certs.key").mkdir()
+        (self.project / "certs.key/a.txt").write_text("x")
+        p = self.cli("check")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("[ok  ] secret files in the project are hidden (2", p.stdout)
+
+    def test_bad_settings_are_refused_at_start(self):
+        for name, value, words in [
+                ("AGY_MCP_DBUS", "none", "AGY_MCP_DBUS='none' is not known"),
+                ("AGY_MCP_TIMEOUT", "ten", "AGY_MCP_TIMEOUT='ten'"),
+                ("AGY_MCP_MAX_CONCURRENT", "0", "AGY_MCP_MAX_CONCURRENT='0'"),
+                ("AGY_MCP_DEFAULT_MODEL", "not-allowed", "AGY_MCP_MODELS allows only")]:
+            env = dict(self.env, **{name: value}, AGY_MCP_MODELS="fake-model-pro")
+            for cmd in (["check"], ["serve"]):
+                p = subprocess.run([sys.executable, str(SCRIPT), *cmd], env=env, input="",
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(p.returncode, 2, f"{name} {cmd}: {p.stderr}")
+                self.assertIn(words, p.stderr)
+                self.assertNotIn("Traceback", p.stderr)
 
     def test_unsafe_project_folders_are_refused(self):
         for bad in ["/", str(Path.home())]:
@@ -84,6 +120,12 @@ class SandboxTests(Base):
         p = self.cli("ask", "hello")
         self.assertEqual(p.returncode, 1, p.stdout)
         self.assertIn("waited for an approval", p.stdout + p.stderr)
+
+    def test_refused_command_is_named(self):
+        self.env["FAKE_AGY_DENY"] = "git diff HEAD | head -50"
+        p = self.cli("ask", "hello")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("The refused command was: git diff HEAD | head -50", p.stdout)
 
     def test_crash_after_success_is_a_failure(self):
         self.env["FAKE_AGY_EXIT"] = "3"
@@ -134,6 +176,28 @@ class SandboxTests(Base):
         self.assertEqual(files["deploy/keys/server.pub"], "public\n")
         self.assertEqual(files["app.py"], "print('hi')\n")
         self.assertEqual((pr / ".env").read_text(), "API_KEY=s3cret\n")  # untouched on disk
+
+    def test_find_project_hidden_skips_only_the_deep_branch(self):
+        sys.path.insert(0, str(ROOT))
+        import agy_sandbox
+        cfg = agy_sandbox.SandboxConfig()
+        deep = self.project / "a"
+        for n in range(agy_sandbox.PROJECT_MAX_DEPTH + 1):
+            deep = deep / f"d{n}"
+        deep.mkdir(parents=True)
+        (self.project / "z").mkdir()
+        (self.project / "z/.env").write_text("x")        # sorts after the deep branch "a"
+        (self.project / "secrets.key").mkdir()
+        (self.project / "secrets.key/inner.pem").write_text("x")   # inside a hidden folder
+        (self.project / "link.env").symlink_to(self.project / "z/.env")
+        (self.project / "loop.key").symlink_to(self.project / "loop.key")
+        # The last folder that is searched: its subfolder d4 is too deep, and x.key sorts after it.
+        last = self.project / "a/d0/d1/d2/d3"
+        (last / "x.key").write_text("x")
+        found, truncated = agy_sandbox.find_project_hidden(cfg, self.project)
+        self.assertTrue(truncated)
+        self.assertEqual(sorted(found), sorted([self.project / "secrets.key", self.project / "z/.env",
+                                                last / "x.key"]))
 
     def test_find_project_hidden_limits(self):
         sys.path.insert(0, str(ROOT))
