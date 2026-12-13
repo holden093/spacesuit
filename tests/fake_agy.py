@@ -30,6 +30,14 @@ def try_write(path: Path) -> str:
         return f"blocked ({e.strerror})"
 
 
+def keep_write(path: Path) -> str:
+    try:
+        path.write_text("agy was here")
+        return "written"
+    except OSError as e:
+        return f"blocked ({e.strerror})"
+
+
 prompt = next((a.split("=", 1)[1] for a in args if a.startswith("--print=")), "")
 state = Path(os.environ.get("FAKE_AGY_STATE", Path.home() / ".gemini"))
 (state / "last_prompt.txt").write_text(prompt)
@@ -37,6 +45,9 @@ report = {
     "project_write": try_write(Path.cwd() / "agy-probe.txt"),
     "home_write": try_write(Path.home() / "agy-probe.txt"),
     "state_write": try_write(state / "agy-probe.txt"),
+    "home_kept": keep_write(Path.home() / "agy-home-probe.txt"),
+    "outside_visible": Path(os.environ.get("FAKE_AGY_OUTSIDE", "/nonexistent")).exists(),
+    "secret_env": os.environ.get("AGY_TEST_SECRET"),
     "ssh_visible": (Path.home() / ".ssh").is_dir() and any((Path.home() / ".ssh").iterdir()),
     "settings": next((a.split("=", 1)[1] for a in args if a.startswith("--settings=")), None),
     "mode": args[args.index("--mode") + 1] if "--mode" in args else None,

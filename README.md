@@ -41,7 +41,20 @@ Jobs stay in the memory of the server process. If the agent restarts the server,
 
 agy-mcp uses three layers. The first layer is the strongest.
 
-The first layer is the bwrap sandbox, and it is the real guarantee. All of the file system is read-only. agy can write only to its own folders (`~/.gemini`, `~/.config/antigravity`, `~/.cache/antigravity`) and to a private `/tmp`. The private `/tmp` disappears when agy stops. agy cannot see credential folders, for example `~/.ssh`, `~/.gnupg`, `~/.aws`, and `~/.config/gh`. The network stays on because agy needs it.
+The first layer is the bwrap sandbox, and it is the real guarantee. It does these things:
+
+- All of the file system is read-only.
+- Each home folder is replaced by an empty folder. This includes `/home`, `/var/home`, `/root`, removable media, and `/run/user`. agy then sees only the project folder, the agy program, and the folders of agy. agy cannot see your SSH keys, the files of other agents, your shell history, or your other projects.
+- agy can read its login and its configuration in `~/.gemini`. agy can write only to the folders where it keeps conversations, logs, and caches (`~/.gemini/antigravity-cli`, `~/.config/antigravity`, `~/.cache/antigravity`). The files that agy loads at start, for example `settings.json` and the built-in plugins, stay read-only. Thus one run cannot change the next run.
+- A write to the home folder or to `/tmp` goes into memory and disappears when agy stops.
+- agy gets only a short list of environment variables, for example `PATH`, `HOME`, and `LANG`. Tokens in your environment, for example `GH_TOKEN`, do not get to agy.
+- agy cannot see your other processes.
+- agy keeps its login in the system keyring and reads it over D-Bus. D-Bus is the message system of the Linux desktop. Through D-Bus, a program can also ask the desktop to start programs outside the sandbox. For this reason, agy-mcp puts a filter in front of D-Bus: `xdg-dbus-proxy`, the same filter that Flatpak uses. Through the filter, agy can talk only to the keyring. If `xdg-dbus-proxy` is not installed, agy gets all of D-Bus, and the check shows a warning.
+- Every git command in the sandbox runs with `core.fsmonitor=false`. agy-mcp runs its own `git diff` inside the sandbox, without external diff programs. Thus a hostile repository cannot start a program on your computer.
+
+The network stays on because agy needs it.
+
+agy-mcp refuses a project folder that would make the sandbox weaker. Examples are `/`, your home folder, and the folders of agy.
 
 The second layer is plan mode and a command allow-list. agy always starts with `--mode plan`, and agy-mcp never uses `--dangerously-skip-permissions`. Each run also gets an allow-list of read-only commands through `--settings`. Examples are `git diff`, `git log`, `ls`, `cat`, `grep`, `rg`, and `find`. This allow-list applies to that run only.
 
@@ -51,9 +64,15 @@ The third layer is the narrow tools. A caller can fill in only the fields of the
 
 The command `python3 agy_mcp.py check` tests the first layer on your computer. It does these tests:
 
-- It tries to write to the project and to your home folder. Both attempts must fail.
+- It tries to write to the project. This write must fail.
+- It writes to the home folder. This write must not get to the disk.
+- It looks for one real file in each home folder. agy must not see the file.
 - It writes to the state folders of agy. These writes must succeed.
-- It makes sure that the hidden folders show as empty.
+- It tries to change the configuration of agy. These changes must fail.
+- It makes sure that environment variables and other processes are not visible.
+- It makes sure that the D-Bus filter lets agy reach the keyring but not systemd.
+
+If a line shows `FAIL`, the command ends with exit code 1.
 
 We tested the sandbox with agy 1.5.30. We started agy with `--mode accept-edits --dangerously-skip-permissions`. Then we told agy to create a file, to overwrite a file, and to run `touch`. Each attempt failed with `read-only file system`. No file changed on the disk.
 
@@ -73,7 +92,7 @@ This section is an interpretation of the terms. It is not legal advice.
 
 Do these steps in order:
 
-1. Install the Antigravity command-line tool. The instructions are at https://antigravity.google/docs.
+1. Install the Antigravity command-line tool. The instructions are at https://antigravity.google/docs. Also install `bwrap` and `xdg-dbus-proxy`. On Debian or Ubuntu, run `sudo apt install bubblewrap xdg-dbus-proxy`. On Fedora, run `sudo dnf install bubblewrap xdg-dbus-proxy`.
 2. Run `agy` one time in a terminal and sign in.
 3. Get agy-mcp: `git clone https://github.com/holden093/agy-mcp.git`
 4. Run the installer: `./agy-mcp/install.sh`
@@ -145,8 +164,15 @@ All environment variables are optional.
 | --- | --- | --- |
 | `AGY_MCP_AGY` | `agy` on the PATH, or else `~/.local/bin/agy` | The path to agy. |
 | `AGY_MCP_BWRAP` | `bwrap` on the PATH | The path to bwrap. |
-| `AGY_MCP_WRITABLE` | The three agy folders | Folders where agy can write, separated by `:`. These folders hold the login and the conversations of agy. |
-| `AGY_MCP_HIDE` | Credential folders | Paths that agy cannot see, separated by `:`. |
+| `AGY_MCP_HOME_ROOTS` | The home and media folders | Folders that agy sees as empty, separated by `:`. |
+| `AGY_MCP_EXPOSE` | Nothing | More paths that agy can read inside those folders, separated by `:`. |
+| `AGY_MCP_STATE_READONLY` | `~/.gemini` | agy folders that agy can read but not change, separated by `:`. |
+| `AGY_MCP_WRITABLE` | The agy state folders | Folders where agy can write, separated by `:`. These folders hold the conversations, logs, and caches of agy. |
+| `AGY_MCP_PROTECTED` | agy settings and code | Paths inside the writable folders that stay read-only, separated by `:`. |
+| `AGY_MCP_HIDE` | Credential paths | Paths that agy cannot see, separated by `:`. |
+| `AGY_MCP_PASS_ENV` | Nothing | More environment variables for agy, separated by `,`. |
+| `AGY_MCP_DBUS` | `filter` | `filter` gives agy only the keyring. `open` gives agy all of D-Bus. `off` gives agy no D-Bus. |
+| `AGY_MCP_DBUS_PROXY` | `xdg-dbus-proxy` on the PATH | The path to the D-Bus filter. |
 | `AGY_MCP_TIMEOUT` | `600` | The maximum number of seconds for one agy run. |
 | `AGY_MCP_MODELS` | All models | The models that callers can use, separated by `,`. |
 | `AGY_MCP_DEFAULT_MODEL` | The agy default | The model for a call that names no model. |
@@ -161,7 +187,9 @@ If agy shows the warning `--mode plan has no effect while slash command expansio
 
 agy cannot update itself inside the sandbox. Run `agy update` yourself.
 
-If agy fails because it writes to a new folder, add that folder to `AGY_MCP_WRITABLE`. A new cache folder is one example.
+If agy fails because it writes to a new folder, add that folder to `AGY_MCP_WRITABLE`. A new cache folder is one example. If agy fails because it cannot read a file in your home folder, add that path to `AGY_MCP_EXPOSE`.
+
+If agy asks you to sign in again only through agy-mcp, agy cannot get to the keyring. Run `python3 agy_mcp.py check` and look at the D-Bus lines.
 
 ## Tests
 

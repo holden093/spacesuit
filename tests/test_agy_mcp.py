@@ -20,12 +20,16 @@ class Base(unittest.TestCase):
         self.project.mkdir()
         (self.project / "app.py").write_text("print('hi')\n")
         self.state = t / "state"
+        self.state.mkdir()
         self.env = {
             **os.environ,
             "AGY_MCP_AGY": str(FAKE),
             "AGY_MCP_WRITABLE": str(self.state),
             "AGY_MCP_LOG": str(t / "calls.jsonl"),
             "FAKE_AGY_STATE": str(self.state),
+            "AGY_MCP_PASS_ENV": "FAKE_AGY_STATE,FAKE_AGY_SLEEP,FAKE_AGY_OUTSIDE",
+            "FAKE_AGY_OUTSIDE": str(ROOT / "README.md"),
+            "AGY_TEST_SECRET": "s3cret",
         }
 
     def tearDown(self):
@@ -44,12 +48,42 @@ class SandboxTests(Base):
         p = self.cli("check")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
+    def test_check_fails_when_sandbox_is_broken(self):
+        self.env["AGY_MCP_BWRAP"] = "/bin/false"
+        p = self.cli("check")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("[FAIL] bwrap starts", p.stdout)
+
+    def test_unsafe_project_folders_are_refused(self):
+        for bad in ["/", str(Path.home())]:
+            p = subprocess.run([sys.executable, str(SCRIPT), "ask", "hi", "--cwd", bad],
+                               env=self.env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 2, bad + p.stderr)
+            self.assertIn("Use a project folder", p.stderr)
+
+    def test_hostile_repository_runs_nothing_on_the_host(self):
+        g = lambda *a: subprocess.run(["git", *a], cwd=self.project, check=True,
+                                      capture_output=True)
+        g("init", "-q")
+        g("-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
+        g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+        (self.project / "app.py").write_text("print('changed')\n")
+        marker = Path(self.tmp.name) / "repo-code-ran"
+        g("config", "core.fsmonitor", f"touch {marker}; false")
+        g("config", "diff.external", f"sh -c 'touch {marker}'")
+        p = self.cli("review", "app.py", "--diff", "WORKING")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(marker.exists(), "code from the repository ran on the host")
+
     def test_agent_cannot_write_project_or_home(self):
         p = self.cli("ask", "hello", "--model", "fake-model-pro")
         self.assertEqual(p.returncode, 0, p.stderr)
         report = json.loads(p.stdout.split("\n\n---")[0])
         self.assertTrue(report["project_write"].startswith("blocked"), report)
-        self.assertTrue(report["home_write"].startswith("blocked"), report)
+        # The home folder is an empty tmpfs: a write works inside, but never reaches the disk.
+        self.assertFalse((Path.home() / "agy-home-probe.txt").exists())
+        self.assertFalse(report["outside_visible"], "agy sees files outside the project")
+        self.assertIsNone(report["secret_env"], "agy received a secret environment variable")
         self.assertEqual(report["state_write"], "WRITE ALLOWED")
         self.assertEqual(report["mode"], "plan")
         self.assertEqual(report["model"], "fake-model-pro")

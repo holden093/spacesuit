@@ -6,7 +6,7 @@ This guide explains agy-mcp in plain language. For the technical details, read [
 
 Your coding agent, for example Claude Code or OpenCode, can ask a second AI for an opinion. agy-mcp connects your agent to Antigravity (agy), the coding agent from Google. agy uses your Antigravity subscription. Your other agent does not need a second subscription for this.
 
-Think of agy as an advisor behind a glass wall. The advisor can see all of your files and can give advice. The advisor cannot touch the files. The glass wall is a sandbox: a closed area where a program can read files but cannot change them. We tested the wall: we told agy to change files, and each attempt failed.
+Think of agy as an advisor behind a glass wall. The advisor can see the files of your project and can give advice. The advisor cannot touch the files, and cannot see your other folders, for example your SSH keys or your other projects. The glass wall is a sandbox: a closed area where a program can read files but cannot change them. We tested the wall: we told agy to change files, and each attempt failed.
 
 MCP (Model Context Protocol) is the standard plug that coding agents use to connect to extra tools. agy-mcp is an MCP server, which is a program that gives tools to an agent through this plug.
 
@@ -29,7 +29,7 @@ agy-mcp works only on Linux, because bwrap (the sandbox program) is a Linux prog
 
 Do these steps in order:
 
-1. Install `python3` (version 3.9 or later), `git`, and `bwrap`. On Fedora, bwrap is usually installed already. On Debian or Ubuntu, run `sudo apt install bubblewrap python3 git`.
+1. Install `python3` (version 3.9 or later), `git`, `bwrap`, and `xdg-dbus-proxy`. On Debian or Ubuntu, run `sudo apt install bubblewrap xdg-dbus-proxy python3 git`. On Fedora, run `sudo dnf install bubblewrap xdg-dbus-proxy python3 git`. xdg-dbus-proxy is a filter. It lets agy read its login from the keyring, and it blocks the other desktop services.
 2. Install agy with the installer from the Antigravity documentation.
 3. Run `agy` one time in a terminal and sign in. agy keeps the login in `~/.gemini`, and agy-mcp uses it from there.
 4. Get agy-mcp: `git clone https://github.com/holden093/agy-mcp.git`
@@ -95,6 +95,9 @@ In OpenCode, put the agy model name in your request. Do not set the model option
 | The message "agy not found" | Run `agy` one time in a terminal. Make sure that `~/.local/bin/agy` exists. |
 | The message "authentication required" | Run `agy` in a terminal and sign in again. |
 | The message "agy returned no answer", with a notice about a permission | agy tried a command that is not on the read-only allow-list. Ask again in different words, or add the command to `ALLOWED_COMMANDS` in `agy_mcp.py`. |
+| The message "Use a project folder" | Start your agent in a project folder, not in your home folder. agy-mcp refuses folders that would make the sandbox weaker. |
+| The check shows `warn` for D-Bus | Install `xdg-dbus-proxy`. Without it, agy can talk to all of the desktop services. |
+| agy asks you to sign in, but only through agy-mcp | Run `python3 agy_mcp.py check` and make sure that the D-Bus lines show `ok`. |
 | You are not sure that the sandbox still works after an agy update | Run `python3 agy_mcp.py check` in the agy-mcp folder. Make sure that each line shows `ok`. |
 
 agy-mcp writes one log line for each call to `~/.local/state/agy-mcp/calls.jsonl`. The log does not contain the text of your prompts.
