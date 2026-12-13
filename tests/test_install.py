@@ -216,6 +216,7 @@ class InstallTests(unittest.TestCase):
         git = lambda repo, *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t",
                                                "-c", "user.email=t@t", *a], check=True,
                                               capture_output=True, text=True).stdout.strip()
+        git(upstream, "checkout", "-q", "-B", "release-test")  # CI checks out tags detached
         git(upstream, "add", "-A")
         git(upstream, "commit", "-q", "--allow-empty", "-m", "A")
         a_rev = git(upstream, "rev-parse", "HEAD")
