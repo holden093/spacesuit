@@ -75,31 +75,52 @@ Do these steps in order:
 
 1. Install the Antigravity command-line tool. The instructions are at https://antigravity.google/docs.
 2. Run `agy` one time in a terminal and sign in.
-3. Run `python3 agy_mcp.py check`. Make sure that each line shows `ok`.
-4. Ask a test question: `python3 agy_mcp.py ask "Outline how this project is structured" --cwd ~/some/repo`
-5. Connect agy-mcp to your coding agents with the instructions below. In each command, use the absolute path to `agy_mcp.py`.
+3. Get agy-mcp: `git clone https://github.com/holden093/agy-mcp.git`
+4. Run the installer: `./agy-mcp/install.sh`
 
-The server works in the folder where the agent starts it. A tool call can set a different folder with the `cwd` field.
+The installer first runs `python3 agy_mcp.py check`. If a line of the output shows `FAIL`, the installer stops and changes nothing. Then it adds agy-mcp to each coding agent that it finds: Claude Code, Codex, and OpenCode. After the installer finishes, restart your agents.
 
-### Claude Code
+### What the installer changes
 
-Run this command to connect the server:
+The installer only adds. It never removes or replaces a server, a rule, or a file. For each agent, it makes these changes:
+
+| Agent | Changes |
+| --- | --- |
+| Claude Code | It adds the `agy` server with `claude mcp add --scope user`. If the `claude` command is not on the PATH, it adds the server to `~/.claude.json`. It copies the agy-reviewer subagent to `~/.claude/agents/`. It adds the deny rule `Bash(agy:*)` to `~/.claude/settings.json`. |
+| Codex | It adds a `[mcp_servers.agy]` block to the end of `~/.codex/config.toml`, with `tool_timeout_sec = 900`. |
+| OpenCode | It adds the `agy` server and two deny rules to the OpenCode configuration file. If no file exists, it makes `~/.config/opencode/opencode.jsonc`. It copies the agy-reviewer subagent to `~/.config/opencode/agents/`. |
+
+The installer obeys these rules:
+
+- If an agent already has a server with the name `agy`, the installer does not change that server.
+- If a subagent file already exists, the installer does not change it.
+- Before the installer changes a file, it saves a copy with the name `<file>.bak-agy-mcp-<time>`.
+- If a file does not parse, the installer does not change it. It shows what to add by hand.
+- If the OpenCode file has comments, the installer does not change it, because a rewrite removes the comments. It shows what to add by hand.
+- If you run the installer two times, the second run changes nothing.
+
+To see the changes before they occur, run `./install.sh --dry-run`. These flags are also available:
+
+| Flag | Result |
+| --- | --- |
+| `--agents claude,codex,opencode` | Installs for these agents only. |
+| `--no-subagents` | Does not copy the agy-reviewer subagents. |
+| `--no-deny-rules` | Does not add the rules that stop agents from running `agy` in their shell. |
+| `--skip-check` | Does not run the sandbox check first. |
+
+The deny rules make sure that an agent can get to agy only through the sandbox. A subagent is a helper agent with its own conversation. The agy-reviewer subagent keeps long reviews out of your main conversation.
+
+### Manual setup
+
+If you do not want to use the installer, add the server by hand. In each command, use the absolute path to `agy_mcp.py`.
+
+For Claude Code, run this command:
 
 ```bash
 claude mcp add agy --scope user -- python3 /ABS/PATH/agy_mcp.py serve
 ```
 
-A subagent is a helper agent with its own conversation. The agy-reviewer subagent keeps long reviews out of your main conversation. To install it, copy its file:
-
-```bash
-cp integrations/claude-code/agy-reviewer.md ~/.claude/agents/
-```
-
-An agy call can take some minutes. If Claude Code stops a call too early, set `MCP_TOOL_TIMEOUT=900000`. The unit of this value is milliseconds.
-
-### Codex
-
-Add this block to `~/.codex/config.toml`:
+For Codex, add this block to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.agy]
@@ -108,18 +129,13 @@ args = ["/ABS/PATH/agy_mcp.py", "serve"]
 tool_timeout_sec = 900
 ```
 
-The `tool_timeout_sec` value gives each agy call 15 minutes. Restart Codex after you change the file.
+For OpenCode, merge [integrations/opencode/opencode.jsonc](integrations/opencode/opencode.jsonc) into `~/.config/opencode/opencode.jsonc`. This file uses the V2 configuration format of OpenCode. It shows the tools directly (`codemode: false`), with the names `agy_agy_ask`, `agy_agy_review`, `agy_agy_job`, and `agy_agy_models`.
 
-### OpenCode
+The subagent files are in [integrations/](integrations/). Copy them to `~/.claude/agents/` and `~/.config/opencode/agents/`.
 
-These instructions are for the V2 configuration format of OpenCode. Do these steps:
+An agy call can take some minutes. If Claude Code stops a call too early, set `MCP_TOOL_TIMEOUT=900000`. The unit of this value is milliseconds.
 
-1. Merge [integrations/opencode/opencode.jsonc](integrations/opencode/opencode.jsonc) into `~/.config/opencode/opencode.jsonc`. For one project only, merge it into the `opencode.jsonc` file of that project.
-2. To install the agy-reviewer subagent, run `mkdir -p ~/.config/opencode/agents && cp integrations/opencode/agy-reviewer.md ~/.config/opencode/agents/`.
-3. Restart OpenCode.
-4. Ask OpenCode: "Use the agy-reviewer subagent to review my current changes."
-
-The OpenCode file does two things. It shows the tools directly (`codemode: false`) with the names `agy_agy_ask`, `agy_agy_review`, and `agy_agy_models`. It also prevents agents from running `agy` in the shell. As a result, agents can get to agy only through the sandbox.
+The server works in the folder where the agent starts it. A tool call can set a different folder with the `cwd` field.
 
 ## Configuration
 
@@ -155,4 +171,4 @@ Run the tests with this command:
 python3 -m unittest discover -s tests
 ```
 
-The tests use `tests/fake_agy.py`. This program acts as agy and tries to write to the project and to your home folder. As a result, the tests run without agy and without an account.
+The tests use `tests/fake_agy.py`. This program acts as agy and tries to write to the project and to your home folder. As a result, the tests run without agy and without an account. The installer tests use a temporary home folder, so they do not change your agents. The installer tests need Python 3.11 or later.

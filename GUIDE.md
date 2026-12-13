@@ -23,45 +23,7 @@ You talk to your agent in normal words and include the word "agy". The agent the
 
 The quota is the amount of use that your Antigravity plan permits.
 
-## Set up agy-mcp on this computer
-
-The setup takes approximately two minutes. Do these steps in order:
-
-1. Run this command to make sure that the sandbox works:
-   ```bash
-   python3 /var/home/kevin/distrobox/dev/GIT/agy-mcp/agy_mcp.py check
-   ```
-   Each line of the output must show `ok`.
-2. Connect agy-mcp to your agents with the commands in the two sections below.
-3. Restart each agent after you connect it.
-
-### Claude Code
-
-Run these two commands in a terminal. The first command connects the server. The second command installs the agy-reviewer subagent.
-
-```bash
-claude mcp add agy --scope user -- python3 /var/home/kevin/distrobox/dev/GIT/agy-mcp/agy_mcp.py serve
-```
-
-```bash
-mkdir -p ~/.claude/agents && cp /var/home/kevin/distrobox/dev/GIT/agy-mcp/integrations/claude-code/agy-reviewer.md ~/.claude/agents/
-```
-
-### OpenCode
-
-Run these two commands in a terminal. The first command makes the OpenCode configuration file. The second command installs the agy-reviewer subagent.
-
-If `~/.config/opencode/opencode.jsonc` already exists, do not run the first command. The command replaces the file. Instead, copy the content of [integrations/opencode/opencode.jsonc](integrations/opencode/opencode.jsonc) into your file by hand.
-
-```bash
-sed "s#/ABS/PATH#/var/home/kevin/distrobox/dev/GIT/agy-mcp#" /var/home/kevin/distrobox/dev/GIT/agy-mcp/integrations/opencode/opencode.jsonc > ~/.config/opencode/opencode.jsonc
-```
-
-```bash
-mkdir -p ~/.config/opencode/agents && cp /var/home/kevin/distrobox/dev/GIT/agy-mcp/integrations/opencode/agy-reviewer.md ~/.config/opencode/agents/
-```
-
-## Set up agy-mcp on a new computer
+## Set up agy-mcp
 
 agy-mcp works only on Linux, because bwrap (the sandbox program) is a Linux program. agy-mcp does not work on macOS or Windows.
 
@@ -70,9 +32,11 @@ Do these steps in order:
 1. Install `python3` (version 3.9 or later), `git`, and `bwrap`. On Fedora, bwrap is usually installed already. On Debian or Ubuntu, run `sudo apt install bubblewrap python3 git`.
 2. Install agy with the installer from the Antigravity documentation.
 3. Run `agy` one time in a terminal and sign in. agy keeps the login in `~/.gemini`, and agy-mcp uses it from there.
-4. Copy the agy-mcp folder to the new computer. You can use `scp`, `rsync`, or a USB drive.
-5. Run `python3 /path/to/agy-mcp/agy_mcp.py check`. Make sure that each line shows `ok`.
-6. Connect your agents. Use the commands from the previous section, but with the new path.
+4. Get agy-mcp: `git clone https://github.com/holden093/agy-mcp.git`
+5. Run the installer: `./agy-mcp/install.sh`
+6. Restart your coding agents.
+
+The installer first makes sure that the sandbox works. Then it connects agy-mcp to Claude Code, Codex, and OpenCode, if they are on your computer. The installer only adds. It does not remove your other servers or rules, and it saves a backup of each file that it changes. To see the changes first, run `./agy-mcp/install.sh --dry-run`.
 
 If the line "bwrap starts" fails, the system blocks the sandbox. Some Linux distributions block user namespaces, and bwrap needs them. A user namespace is a Linux feature that lets a normal user make a closed area. In this condition, agy-mcp does not start agy at all.
 
@@ -86,7 +50,7 @@ Each agent that supports MCP can use agy-mcp. Give the agent these three facts:
 - The connection type: standard input and output. Most agents call this type "stdio" or "local".
 - The time limit for one tool call: 10 minutes or more, because agy can be slow.
 
-For Codex, [README.md](README.md) shows the configuration block. After you add the server, restart the agent. Then ask the agent "Which agy models can I use?". If the agent shows the model list, the connection works.
+The installer does this for Claude Code, Codex, and OpenCode. For a different agent, [README.md](README.md) shows the manual setup. After you add the server, restart the agent. Then ask the agent "Which agy models can I use?". If the agent shows the model list, the connection works.
 
 ## Everyday use
 
@@ -131,6 +95,6 @@ In OpenCode, put the agy model name in your request. Do not set the model option
 | The message "agy not found" | Run `agy` one time in a terminal. Make sure that `~/.local/bin/agy` exists. |
 | The message "authentication required" | Run `agy` in a terminal and sign in again. |
 | The message "agy returned no answer", with a notice about a permission | agy tried a command that is not on the read-only allow-list. Ask again in different words, or add the command to `ALLOWED_COMMANDS` in `agy_mcp.py`. |
-| You are not sure that the sandbox still works after an agy update | Run the `check` command from step 1 of the setup again. |
+| You are not sure that the sandbox still works after an agy update | Run `python3 agy_mcp.py check` in the agy-mcp folder. Make sure that each line shows `ok`. |
 
 agy-mcp writes one log line for each call to `~/.local/state/agy-mcp/calls.jsonl`. The log does not contain the text of your prompts.
