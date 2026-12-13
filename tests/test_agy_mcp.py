@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -27,7 +28,8 @@ class Base(unittest.TestCase):
             "AGY_MCP_WRITABLE": str(self.state),
             "AGY_MCP_LOG": str(t / "calls.jsonl"),
             "FAKE_AGY_STATE": str(self.state),
-            "AGY_MCP_PASS_ENV": "FAKE_AGY_STATE,FAKE_AGY_SLEEP,FAKE_AGY_OUTSIDE",
+            "AGY_MCP_PASS_ENV": "FAKE_AGY_STATE,FAKE_AGY_SLEEP,FAKE_AGY_OUTSIDE,FAKE_AGY_STATUS,"
+                                "FAKE_AGY_EXIT,FAKE_AGY_HELP_FLAGS",
             "FAKE_AGY_OUTSIDE": str(ROOT / "README.md"),
             "AGY_TEST_SECRET": "s3cret",
         }
@@ -74,6 +76,32 @@ class SandboxTests(Base):
         p = self.cli("review", "app.py", "--diff", "WORKING")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertFalse(marker.exists(), "code from the repository ran on the host")
+
+    def test_waiting_status_is_a_failure(self):
+        self.env["FAKE_AGY_STATUS"] = "WAITING"
+        p = self.cli("ask", "hello")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("waited for an approval", p.stdout + p.stderr)
+
+    def test_crash_after_success_is_a_failure(self):
+        self.env["FAKE_AGY_EXIT"] = "3"
+        p = self.cli("ask", "hello")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("exited with code 3", p.stdout + p.stderr)
+
+    def test_review_paths_must_stay_in_the_project(self):
+        p = self.cli("review", "../state")
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertIn("outside the project", p.stderr)
+
+    def test_check_warns_about_missing_agy_flags(self):
+        self.env["FAKE_AGY_HELP_FLAGS"] = "--print --mode"
+        p = self.cli("check")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("[warn] agy --help lists every flag", p.stdout)
+        self.assertIn("--json-schema", p.stdout)
+        del self.env["FAKE_AGY_HELP_FLAGS"]
+        self.assertIn("[ok  ] agy --help lists every flag", self.cli("check").stdout)
 
     def test_agent_cannot_write_project_or_home(self):
         p = self.cli("ask", "hello", "--model", "fake-model-pro")
@@ -261,6 +289,22 @@ class McpTests(Base):
         cancelled = c.tool("agy_job", {"job_id": job_id, "cancel": True})
         self.assertEqual(cancelled["structuredContent"]["status"], "cancelled")
         self.assertTrue(cancelled["isError"])
+
+    def test_cancelled_queued_job_never_starts_agy(self):
+        self.env["FAKE_AGY_SLEEP"] = "60"
+        self.env["AGY_MCP_MAX_CONCURRENT"] = "1"
+        c = self.start()
+        first = c.tool("agy_ask", {"prompt": "first", "background": True})["structuredContent"]["job_id"]
+        for _ in range(50):  # wait until the first job holds the only slot
+            if (self.state / "last_prompt.txt").exists():
+                break
+            time.sleep(0.1)
+        queued = c.tool("agy_ask", {"prompt": "queued", "background": True})["structuredContent"]["job_id"]
+        self.assertEqual(c.tool("agy_job", {"job_id": queued, "cancel": True})
+                         ["structuredContent"]["status"], "cancelled")
+        c.tool("agy_job", {"job_id": first, "cancel": True})  # frees the slot
+        time.sleep(2)
+        self.assertNotIn("queued", self.last_prompt(), "agy started for a cancelled job")
 
     def test_unknown_job(self):
         c = self.start()

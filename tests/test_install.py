@@ -45,7 +45,7 @@ class InstallTests(unittest.TestCase):
         claude = json.loads(self.path(".claude.json").read_text())
         self.assertEqual(claude["mcpServers"]["agy"]["args"], SERVER_ARGS)
         settings = json.loads(self.path(".claude/settings.json").read_text())
-        self.assertEqual(settings["permissions"]["deny"], ["Bash(agy:*)"])
+        self.assertEqual(settings["permissions"]["deny"], ["Bash(agy:*)", "Bash(*/agy *)", "Bash(*/agy)"])
         self.assertTrue(self.path(".claude/agents/agy-reviewer.md").exists())
         codex = tomllib.loads(self.path(".codex/config.toml").read_text())
         self.assertEqual(codex["mcp_servers"]["agy"]["args"], SERVER_ARGS)
@@ -75,7 +75,8 @@ class InstallTests(unittest.TestCase):
         settings = json.loads(self.path(".claude/settings.json").read_text())
         self.assertEqual(settings["model"], "opus")
         self.assertEqual(settings["permissions"]["allow"], ["Read"])
-        self.assertEqual(settings["permissions"]["deny"], ["Bash(rm:*)", "Bash(agy:*)"])
+        self.assertEqual(settings["permissions"]["deny"],
+                         ["Bash(rm:*)", "Bash(agy:*)", "Bash(*/agy *)", "Bash(*/agy)"])
         codex = tomllib.loads(self.path(".codex/config.toml").read_text())
         self.assertEqual(codex["model"], "gpt")
         self.assertEqual(sorted(codex["mcp_servers"]), ["agy", "other"])
@@ -83,7 +84,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(oc["default_agent"], "build")
         self.assertEqual(sorted(oc["mcp"]["servers"]), ["agy", "other"])
         self.assertEqual(oc["permissions"][0], {"action": "read", "resource": "*", "effect": "allow"})
-        self.assertEqual(len(oc["permissions"]), 3)
+        self.assertEqual(len(oc["permissions"]), 5)
         # Every changed file got a backup with the original content.
         backups = list(self.home.rglob("*.bak-agy-mcp-*"))
         self.assertEqual(len(backups), 4, backups)
@@ -112,6 +113,29 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(f.read_text(), original)
         self.assertIn("[manual", p.stdout)
         self.assertIn('"agy"', p.stdout)
+
+    def test_older_install_gets_only_the_new_deny_rules(self):
+        self.path(".claude/settings.json").write_text(json.dumps({"permissions": {"deny": ["Bash(agy:*)"]}}))
+        self.install("--agents", "claude")
+        deny = json.loads(self.path(".claude/settings.json").read_text())["permissions"]["deny"]
+        self.assertEqual(deny, ["Bash(agy:*)", "Bash(*/agy *)", "Bash(*/agy)"])
+
+    def test_symlinked_configuration_stays_a_symlink(self):
+        real = self.home / "dotfiles" / "claude.json"
+        real.parent.mkdir()
+        real.write_text(json.dumps({"numStartups": 1}))
+        self.path(".claude.json").symlink_to(real)
+        p = self.install("--agents", "claude")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(self.path(".claude.json").is_symlink())
+        self.assertIn("agy", json.loads(real.read_text())["mcpServers"])
+
+    def test_new_configuration_files_are_private(self):
+        os.umask(0o022)
+        self.install("--agents", "claude")
+        mode = self.path(".claude.json").stat().st_mode & 0o777
+        self.assertEqual(mode & 0o077, 0, oct(mode))
+        self.assertEqual(list(self.home.rglob("*.agy-mcp-tmp")), [])
 
     def test_dry_run_changes_nothing(self):
         before = self.snapshot()

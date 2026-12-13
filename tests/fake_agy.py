@@ -13,6 +13,11 @@ args = sys.argv[1:]
 if args[:1] == ["--version"]:
     print("fake-agy 0.0.0")
     sys.exit(0)
+if args[:1] == ["--help"]:
+    flags = os.environ.get("FAKE_AGY_HELP_FLAGS", "--print --mode --output-format --print-timeout "
+                           "--settings --model --effort --conversation --json-schema")
+    print("Usage: agy [flags]\n" + "\n".join(f"  {x}" for x in flags.split()))
+    sys.exit(0)
 if args[:1] == ["models"]:
     print("fake-model-pro\nfake-model-flash")
     sys.exit(0)
@@ -72,6 +77,8 @@ if schema:
          "why": "w1", "fix": "f1"}]}
     result.update(response=json.dumps(review), structured_output=review)
 
+result["status"] = os.environ.get("FAKE_AGY_STATUS", "SUCCESS")
+exit_code = int(os.environ.get("FAKE_AGY_EXIT", "0"))
 print("agy: some tool calls were soft-denied", file=sys.stderr)
 if fmt == "stream-json":
     emit({"event": "init", "conversation_id": "conv-123", "init": {"model": report["model"]}})
@@ -85,3 +92,4 @@ if fmt == "stream-json":
 else:
     time.sleep(float(os.environ.get("FAKE_AGY_SLEEP", "0")))
     print(json.dumps(result))
+sys.exit(exit_code)

@@ -60,7 +60,7 @@ The second layer is plan mode and a command allow-list. agy always starts with `
 
 In headless mode, agy cannot ask you for approval. As a result, agy refuses each command that is not on the allow-list. Then agy stops without an answer. The tool reports this as an error, with the notice from agy.
 
-The third layer is the narrow tools. A caller can fill in only the fields of the three tools. A caller cannot give flags to agy. An agent can still try to start `agy` directly from its shell. To prevent this in Claude Code, add `"permissions": {"deny": ["Bash(agy:*)"]}` to the Claude Code configuration file (`settings.json`).
+The third layer is the narrow tools. A caller can fill in only the fields of the three tools. A caller cannot give flags to agy. An agent can still try to start `agy` directly from its shell, outside the sandbox. The installer adds deny rules against this to Claude Code and OpenCode. These rules stop `agy` and a path such as `~/.local/bin/agy`. They are a guard rail, not a wall: a command such as `env agy` or `sh -c agy` gets past them. Codex has no rules of this type, so the installer adds none for Codex.
 
 The command `python3 agy_mcp.py check` tests the first layer on your computer. It does these tests:
 
@@ -105,9 +105,9 @@ The installer only adds. It never removes or replaces a server, a rule, or a fil
 
 | Agent | Changes |
 | --- | --- |
-| Claude Code | It adds the `agy` server with `claude mcp add --scope user`. If the `claude` command is not on the PATH, it adds the server to `~/.claude.json`. It copies the agy-reviewer subagent to `~/.claude/agents/`. It adds the deny rule `Bash(agy:*)` to `~/.claude/settings.json`. |
+| Claude Code | It adds the `agy` server with `claude mcp add --scope user`. If the `claude` command is not on the PATH, it adds the server to `~/.claude.json`. It copies the agy-reviewer subagent to `~/.claude/agents/`. It adds the deny rules `Bash(agy:*)`, `Bash(*/agy *)`, and `Bash(*/agy)` to `~/.claude/settings.json`. If some of these rules exist already, it adds only the others. |
 | Codex | It adds a `[mcp_servers.agy]` block to the end of `~/.codex/config.toml`, with `tool_timeout_sec = 900`. |
-| OpenCode | It adds the `agy` server and two deny rules to the OpenCode configuration file. If no file exists, it makes `~/.config/opencode/opencode.jsonc`. It copies the agy-reviewer subagent to `~/.config/opencode/agents/`. |
+| OpenCode | It adds the `agy` server and four deny rules to the OpenCode configuration file. If no file exists, it makes `~/.config/opencode/opencode.jsonc`. It copies the agy-reviewer subagent to `~/.config/opencode/agents/`. |
 
 The installer obeys these rules:
 
@@ -127,7 +127,7 @@ To see the changes before they occur, run `./install.sh --dry-run`. These flags 
 | `--no-deny-rules` | Does not add the rules that stop agents from running `agy` in their shell. |
 | `--skip-check` | Does not run the sandbox check first. |
 
-The deny rules make sure that an agent can get to agy only through the sandbox. A subagent is a helper agent with its own conversation. The agy-reviewer subagent keeps long reviews out of your main conversation.
+The deny rules help an agent to get to agy only through the sandbox. A subagent is a helper agent with its own conversation. The agy-reviewer subagent keeps long reviews out of your main conversation.
 
 ### Manual setup
 
@@ -181,7 +181,13 @@ All environment variables are optional.
 
 ## Maintenance
 
-agy changes often. agy-mcp uses only the flags from the official agy documentation. From the JSON output of agy, it reads only `response`, `status`, `conversation_id`, and `error`. After each agy update, run `python3 agy_mcp.py check` and one `ask`.
+agy changes often. agy-mcp uses only the flags from the official agy documentation. From the JSON output of agy, it reads only `response`, `status`, `conversation_id`, and `error`. After each agy update, run `python3 agy_mcp.py check` and one `ask`. The check reads `agy --help` and shows a warning if a flag that agy-mcp uses is not in the list.
+
+agy-mcp reports a run as failed in these conditions:
+
+- agy reports a status other than `SUCCESS`. An example is `WAITING`: agy stopped to wait for an approval that nobody can give in headless mode.
+- agy exits with an error code, also after it reported success.
+- agy gives an empty answer.
 
 If agy shows the warning `--mode plan has no effect while slash command expansion is disabled`, plan mode is off. In agy 1.5.30, plan mode is a slash command. Do not add `--disable-slash-commands` to agy-mcp.
 

@@ -21,15 +21,20 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+JSON_HERE = json.dumps(str(HERE))[1:-1]  # the path, escaped for a JSON string
 SERVER = HERE / "agy_mcp.py"
 NAME = "agy"
 COMMAND = ["python3", str(SERVER), "serve"]
 AGENTS = ["claude", "codex", "opencode"]
-CLAUDE_DENY = "Bash(agy:*)"
+# Stop Claude Code from running agy itself, outside the sandbox: by name, and by a path
+# such as ~/.local/bin/agy. These rules are a guard rail, not a wall: `env agy` or
+# `sh -c agy` still get past them. The sandbox is the real protection.
+CLAUDE_DENY = ["Bash(agy:*)", "Bash(*/agy *)", "Bash(*/agy)"]
 OPENCODE_CLI = "/opt/OpenCode/resources/opencode-cli"
 
 
@@ -56,17 +61,27 @@ class Installer:
         """Write text to path atomically, after a backup. Returns a note about the backup."""
         if self.dry_run:
             return " (dry run: nothing written)"
+        # A symlinked file (for example from a dotfiles repository) stays a symlink:
+        # the new text goes into the file that the link points to.
+        path = path.resolve() if path.is_symlink() else path
         path.parent.mkdir(parents=True, exist_ok=True)
         backup = ""
         if path.exists():
             bak = path.with_name(f"{path.name}.bak-agy-mcp-{self.stamp}")
             shutil.copy2(path, bak)
             backup = f" (backup: {bak})"
-        tmp = path.with_name(f".{path.name}.agy-mcp-tmp")
-        tmp.write_text(text)
-        if path.exists():
-            shutil.copymode(path, tmp)
-        os.replace(tmp, path)
+        # mkstemp makes the file readable only by you, so a configuration file with
+        # tokens in it is never readable by others, not even for a moment.
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".agy-mcp-tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(text)
+            if path.exists():
+                shutil.copymode(path, tmp)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
         return backup
 
     def copy_subagent(self, source: Path, target: Path, agent: str) -> None:
@@ -144,12 +159,13 @@ class Installer:
             self.note("error", f"Claude Code: 'permissions.deny' in {settings} is not a list. "
                                "The deny rule was not added.")
             return
-        if CLAUDE_DENY in deny:
-            self.note("skip", f"Claude Code: deny rule {CLAUDE_DENY} already exists")
+        missing = [r for r in CLAUDE_DENY if r not in deny]
+        if not missing:
+            self.note("skip", f"Claude Code: deny rules for agy already exist")
             return
-        deny.append(CLAUDE_DENY)
+        deny.extend(missing)
         backup = self.write(settings, json.dumps(data, indent=2) + "\n")
-        self.note("added", f"Claude Code: deny rule {CLAUDE_DENY} in {settings}{backup}")
+        self.note("added", f"Claude Code: deny rules {', '.join(missing)} in {settings}{backup}")
 
     # ----- Codex
 
@@ -187,7 +203,7 @@ class Installer:
             self.note("skip", "OpenCode: not found on this computer")
             return
         template_text = (HERE / "integrations/opencode/opencode.jsonc").read_text()
-        template = json.loads(strip_jsonc(template_text.replace("/ABS/PATH", str(HERE)))[0])
+        template = json.loads(strip_jsonc(template_text.replace("/ABS/PATH", JSON_HERE))[0])
         server = template["mcp"]["servers"][NAME]
         rules = template["permissions"] if self.deny_rules else []
 
@@ -197,7 +213,7 @@ class Installer:
                                f"{config_dir}. Nothing was changed. Add the 'agy' server by hand.")
         elif not existing:
             target = config_dir / "opencode.jsonc"
-            text = template_text.replace("/ABS/PATH", str(HERE))
+            text = template_text.replace("/ABS/PATH", JSON_HERE)
             if not self.deny_rules:
                 text = json.dumps({k: v for k, v in template.items() if k != "permissions"}, indent=2) + "\n"
             backup = self.write(target, text)
@@ -239,7 +255,12 @@ class Installer:
             self.note("skip", f"OpenCode: '{NAME}' and its rules already exist in {path}")
             return
         if had_comments:
-            snippet = json.dumps({"mcp": {"servers": {NAME: server}}, "permissions": missing}, indent=2)
+            part = {}
+            if f"server '{NAME}'" in added:
+                part["mcp"] = {"servers": {NAME: server}}
+            if missing:
+                part["permissions"] = missing
+            snippet = json.dumps(part, indent=2)
             self.note("manual", f"OpenCode: {path} has comments, and a rewrite would remove them. "
                                 f"Nothing was changed. Add this to the file by hand:\n{snippet}")
             return

@@ -46,7 +46,7 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 MAX_JOBS = 20       # background jobs kept in memory
 MAX_JOB_WAIT = 50   # seconds agy_job may block, to stay under client timeouts
 MAX_PROMPT_BYTES = 120_000  # one argv string may not exceed 128 KiB on Linux
@@ -228,6 +228,10 @@ def sandbox_argv(cfg: Config, cwd: Path, cmd: list[str], bus: Path | None = None
     return a + ["--chdir", str(cwd), "--", *cmd]
 
 
+# The agy flags that agy-mcp passes. check() looks for each one in `agy --help`.
+AGY_FLAGS = ["--print", "--mode", "--output-format", "--print-timeout", "--settings",
+             "--model", "--effort", "--conversation", "--json-schema"]
+
 # Bus names that agy may talk to through the filter: only the keyring (Secret Service).
 DBUS_TALK = ["org.freedesktop.secrets"]
 
@@ -379,7 +383,7 @@ def pick_model(cfg: Config, model: str | None) -> str | None:
 def agy_prompt(cfg: Config, prompt: str, cwd: Path, *, model: str | None = None,
                effort: str | None = None, conversation_id: str | None = None,
                json_schema: dict | None = None, tool: str = "ask", on_start=None,
-               on_progress=None) -> dict:
+               on_progress=None, cancelled=None) -> dict:
     """Run one headless agy prompt in plan mode inside the sandbox.
 
     on_progress(message) is called for each step agy starts, e.g. "read_file app.py".
@@ -414,6 +418,9 @@ def agy_prompt(cfg: Config, prompt: str, cwd: Path, *, model: str | None = None,
             on_progress(message)
 
     with cfg.slots:
+        if cancelled and cancelled():
+            # Cancelled while it waited for a free slot: never start agy, use no quota.
+            raise AgyError("cancelled before agy started")
         if on_progress:
             on_progress("agy started")
         started = time.monotonic()
@@ -457,9 +464,6 @@ def parse_envelope(rc: int, out: str, err: str) -> dict:
         if isinstance(obj, dict) and obj.get("event") == "result" and isinstance(obj.get("result"), dict):
             env = obj["result"]
             break
-        if isinstance(obj, dict) and ("response" in obj or "status" in obj) and "event" not in obj:
-            env = obj
-            break
     if env is None:
         try:
             whole = json.loads(out)
@@ -470,10 +474,19 @@ def parse_envelope(rc: int, out: str, err: str) -> dict:
         # Not agy's output format: pass the text on, but never report it as a success.
         env = {"response": out.strip(), "status": "UNPARSED_OUTPUT" if rc == 0 else "ERROR"}
     error = env.get("error")
+    status = str(env.get("status") or ("SUCCESS" if rc == 0 else "ERROR"))
+    if rc != 0 and status == "SUCCESS":
+        # agy crashed or was killed after it reported a result: do not trust the result.
+        status = "ERROR"
+        error = error or f"agy exited with code {rc} after it reported success"
+    if status == "WAITING":
+        # agy stopped to wait for an approval that nobody can give in headless mode.
+        error = error or ("agy stopped and waited for an approval, so the answer is "
+                          "incomplete. Ask again in different words.")
     structured = env.get("structured_output")
     denied = [d.get("action") for d in env.get("denied_actions") or [] if isinstance(d, dict)]
     return {
-        "status": str(env.get("status") or ("SUCCESS" if rc == 0 else "ERROR")),
+        "status": status,
         "response": env.get("response") or "",
         "structured": structured if isinstance(structured, dict) else None,
         "conversation_id": env.get("conversation_id"),
@@ -545,6 +558,9 @@ def agy_review(cfg: Config, cwd: Path, paths: list[str], diff_ref: str | None = 
                focus: str | None = None, structured: bool = True, **kw) -> dict:
     if not paths and not diff_ref:
         raise AgyError("give at least one of paths or diff_ref")
+    outside = [p for p in paths if not (cwd / p).resolve().is_relative_to(cwd)]
+    if outside:
+        raise AgyError(f"these paths are outside the project {cwd}: {', '.join(outside)}")
     missing = [p for p in paths if not (cwd / p).exists()]
     if missing:
         raise AgyError(f"these paths do not exist under {cwd}: {', '.join(missing)}")
@@ -552,9 +568,12 @@ def agy_review(cfg: Config, cwd: Path, paths: list[str], diff_ref: str | None = 
     r = agy_prompt(cfg, build_review_prompt(paths, diff_cmd, focus), cwd, tool="review",
                    json_schema=REVIEW_SCHEMA if structured else None, **kw)
     review = valid_review(r["structured"]) if structured else None
-    r["structured"] = review
     if review is not None:
         r["response"] = render_review(review)
+    elif r["structured"] is not None and not r["response"].strip():
+        # agy answered in an unexpected shape: show it as it is instead of losing it.
+        r["response"] = json.dumps(r["structured"], indent=2)
+    r["structured"] = review
     return r
 
 
@@ -628,7 +647,7 @@ def format_result(r: dict) -> str:
 
 
 def is_failure(r: dict) -> bool:
-    return r["status"] not in ("SUCCESS", "WAITING") or not r["response"].strip()
+    return r["status"] != "SUCCESS" or not r["response"].strip()
 
 
 def log_call(cfg: Config, **fields) -> None:
@@ -725,7 +744,8 @@ class Job:
 class Server:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()        # one message at a time on stdout
+        self.state = threading.Lock()       # running, cancelled, and job status and proc
         self.running: dict = {}   # request id -> Popen
         self.cancelled: set = set()
         self.jobs: dict[str, Job] = {}
@@ -736,9 +756,10 @@ class Server:
             sys.stdout.flush()
 
     def reply(self, rid, result=None, error=None) -> None:
-        if rid in self.cancelled:
-            self.cancelled.discard(rid)
-            return
+        with self.state:
+            if rid in self.cancelled:
+                self.cancelled.discard(rid)
+                return
         msg = {"jsonrpc": "2.0", "id": rid}
         msg.update({"error": error} if error else {"result": result})
         self.send(msg)
@@ -771,9 +792,11 @@ class Server:
         if "id" not in msg:  # notification
             if method == "notifications/cancelled":
                 target = params.get("requestId")
-                self.cancelled.add(target)
-                if target in self.running:
-                    kill(self.running[target])
+                with self.state:
+                    self.cancelled.add(target)
+                    proc = self.running.get(target)
+                if proc:
+                    kill(proc)
             return
         if method == "initialize":
             asked = params.get("protocolVersion")
@@ -819,11 +842,17 @@ class Server:
                 return self.start_job(name, args)
 
             def track(proc):
-                self.running[rid] = proc
+                with self.state:
+                    self.running[rid] = proc
+                    stop = rid in self.cancelled
+                if stop:  # cancelled in the moment before agy started
+                    kill(proc)
             try:
-                return run_tool(self.cfg, name, args, track, self.progress_sender(rid, token))
+                return run_tool(self.cfg, name, args, track, self.progress_sender(rid, token),
+                                cancelled=lambda: rid in self.cancelled)
             finally:
-                self.running.pop(rid, None)
+                with self.state:
+                    self.running.pop(rid, None)
         except AgyError as e:
             return text_result(str(e), error=True)
         except Exception as e:  # keep the server alive; report the bug to the caller
@@ -843,19 +872,25 @@ class Server:
             self.jobs[job.id] = job
 
         def track(proc):
-            job.proc = proc
+            with self.state:
+                job.proc = proc
+                stop = job.status == "cancelled"
+            if stop:  # cancelled in the moment before agy started
+                kill(proc)
 
         def work():
             try:
-                result = run_tool(self.cfg, name, args, track, job.steps.append)
+                result = run_tool(self.cfg, name, args, track, job.steps.append,
+                                  cancelled=lambda: job.status == "cancelled")
             except AgyError as e:
                 result = text_result(str(e), error=True)
             except Exception as e:
                 result = text_result(f"agy-mcp internal error: {type(e).__name__}: {e}", error=True)
-            job.proc = None
-            if job.status == "running":
-                job.result = result
-                job.status = "failed" if result.get("isError") else "done"
+            with self.state:
+                job.proc = None
+                if job.status == "running":
+                    job.result = result
+                    job.status = "failed" if result.get("isError") else "done"
             job.finished.set()
 
         threading.Thread(target=work, daemon=True).start()
@@ -868,10 +903,13 @@ class Server:
         if job is None:
             raise AgyError("unknown job_id. Jobs live only as long as this server process, "
                            f"and only the latest {MAX_JOBS} are kept.")
-        if args.get("cancel") and job.status == "running":
-            job.status = "cancelled"
-            if job.proc:
-                kill(job.proc)
+        if args.get("cancel"):
+            with self.state:
+                proc = job.proc if job.status == "running" else None
+                if job.status == "running":
+                    job.status = "cancelled"
+            if proc:
+                kill(proc)
             job.finished.wait(timeout=10)
         wait = args.get("wait_seconds") or 0
         if job.status == "running" and isinstance(wait, int) and wait > 0:
@@ -892,11 +930,12 @@ class Server:
                                       "elapsed_s": job.elapsed(), "latest_steps": recent}}
 
 
-def run_tool(cfg: Config, name: str, args: dict, on_start=None, on_progress=None) -> dict:
+def run_tool(cfg: Config, name: str, args: dict, on_start=None, on_progress=None,
+             cancelled=None) -> dict:
     """Run agy_ask or agy_review and build the MCP tool result."""
     cwd = resolve_cwd(cfg, args.get("cwd"))
     kw = {"model": args.get("model"), "effort": args.get("effort"),
-          "on_start": on_start, "on_progress": on_progress}
+          "on_start": on_start, "on_progress": on_progress, "cancelled": cancelled}
     if name == "agy_ask":
         r = agy_prompt(cfg, READ_ONLY_NOTE + str(args.get("prompt", "")), cwd,
                        conversation_id=args.get("conversation_id"), **kw)
@@ -1008,6 +1047,15 @@ def check(cfg: Config, cwd: Path) -> int:
                          "Install xdg-dbus-proxy to filter it."))
     if cfg.agy:
         probe(f"agy runs in sandbox ({cfg.agy})", '"$1" --version', cfg.agy)
+        label = "agy --help lists every flag that agy-mcp uses"
+        try:
+            _, out, err = run_sandboxed(cfg, [cfg.agy, "--help"], cwd, 30)
+            missing = [f for f in AGY_FLAGS if not re.search(re.escape(f) + r"(?![a-z-])", out + err)]
+            results.append(("warn", label, f"not listed: {', '.join(missing)}. An agy update may "
+                            "have renamed them. Run one `ask` to make sure that agy-mcp still works.")
+                           if missing else (True, label, ""))
+        except AgyError as e:
+            results.append(("warn", label, str(e)))
     else:
         results.append((None, "agy installed", "not found yet: install it and sign in"))
 
