@@ -20,7 +20,7 @@ agy-mcp works only on Linux. Do these steps in order:
 
 The installer first tests the sandbox on your computer. If a test fails, the installer stops and changes nothing. Then it adds agy-mcp to Claude Code, Codex, and OpenCode, if they are on your computer. For Claude Code and OpenCode, it also adds:
 
-- the agy-reviewer subagent, a helper agent that sends your request to agy;
+- the agy-reviewer subagent, a helper agent that sends your request to agy.
 - rules that block a direct `agy` command, so that agy always runs in the sandbox.
 
 The installer never removes your own servers or rules. It saves a backup of each file that it edits itself. To see the changes first, run `./agy-mcp/install.sh --dry-run`.
