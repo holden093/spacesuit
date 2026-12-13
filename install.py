@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Add agy-mcp to the coding agents on this computer: Claude Code, Codex and OpenCode.
+"""Add agy-mcp to the coding agents on this computer, or update what it added before:
+Claude Code, Codex and OpenCode.
 
-The installer only adds. It never removes or replaces a server, a rule or a file:
-- If an agent already has a server named "agy", that agent is left alone.
+The installer never removes your servers, rules or files:
+- It replaces only entries and files that it wrote itself and that nobody changed since.
+  It knows them by its record (~/.local/state/agy-mcp/installed.json) and by the git
+  history of this repository. Anything that you changed is left as it is.
 - Before it changes a file, the installer saves a backup next to it
   (<name>.bak-agy-mcp-<time>).
 - If it cannot change a file safely (the file does not parse, or rewriting it
   would drop comments), it changes nothing and prints what to add by hand.
 
 Usage:
-    python3 install.py [--agents claude,codex,opencode] [--dry-run]
+    python3 install.py [--pull] [--agents claude,codex,opencode] [--dry-run]
                        [--no-subagents] [--no-deny-rules] [--skip-check]
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -42,20 +46,109 @@ def home() -> Path:
     return Path(os.environ.get("HOME") or Path.home())
 
 
+def record_path() -> Path:
+    state = Path(os.environ.get("XDG_STATE_HOME") or home() / ".local/state")
+    return state / "agy-mcp" / "installed.json"
+
+
+def version() -> str:
+    m = re.search(r'(?m)^VERSION = "([^"]+)"', SERVER.read_text())
+    return m.group(1) if m else "unknown"
+
+
+def digest(value) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+_shipped_cache: dict[str, list[str]] = {}
+
+
+def shipped(rel: str) -> list[str]:
+    """Every version of a file of this repository, from its git history, newest first.
+    The installer uses them to recognize what an older release installed."""
+    if rel not in _shipped_cache:
+        texts = []
+        try:
+            revs = subprocess.run(["git", "-C", str(HERE), "log", "--format=%H", "--", rel],
+                                  capture_output=True, text=True, timeout=30).stdout.split()
+            for rev in revs:
+                show = subprocess.run(["git", "-C", str(HERE), "show", f"{rev}:{rel}"],
+                                      capture_output=True, text=True, timeout=30)
+                if show.returncode == 0:
+                    texts.append(show.stdout)
+        except (OSError, subprocess.SubprocessError):
+            pass  # no git, or not a clone: only the records of the installer count
+        _shipped_cache[rel] = texts
+    return _shipped_cache[rel]
+
+
+def render_opencode(template_text: str) -> str:
+    return template_text.replace("/ABS/PATH", JSON_HERE)
+
+
+def claude_server_shape(entry) -> dict | None:
+    """The part of a Claude Code server entry that the installer sets. `claude mcp add`
+    and a direct edit store the entry a little differently; both have this part."""
+    if not isinstance(entry, dict):
+        return None
+    return {"type": entry.get("type", "stdio"), "command": entry.get("command"),
+            "args": entry.get("args", [])}
+
+
 class Installer:
+    """Adds agy-mcp to agents, and updates what it added before.
+
+    The installer keeps a digest of each entry and file that it writes (record_path()).
+    On a later run, an entry is one of these:
+    - current: it is the same as this version. Nothing changes.
+    - ours: it is what the installer wrote before (by the record, or by the git history
+      of this repository). It is replaced with this version, after a backup.
+    - theirs: somebody changed it. It is left as it is."""
+
     def __init__(self, dry_run: bool, subagents: bool, deny_rules: bool) -> None:
         self.dry_run = dry_run
         self.subagents = subagents
         self.deny_rules = deny_rules
         self.stamp = time.strftime("%Y%m%d-%H%M%S")
         self.lines: list[tuple[str, str]] = []   # (status, message)
+        self.records: dict = {}
+        if record_path().exists():
+            try:
+                data = json.loads(record_path().read_text())
+                self.records = data.get("entries", {}) if isinstance(data, dict) else {}
+            except ValueError:
+                self.records = {}
 
-    # ----- reporting and safe file writes
+    # ----- reporting, records and safe file writes
 
     def note(self, status: str, message: str) -> None:
-        if self.dry_run and status == "added":
+        if self.dry_run and status in ("added", "updated"):
             status = "would"
         self.lines.append((status, message))
+
+    def ownership(self, key: str, current, desired, legacy=()) -> str:
+        d = digest(current)
+        if d == digest(desired):
+            return "current"
+        if d == self.records.get(key) or d in {digest(x) for x in legacy}:
+            return "ours"
+        return "theirs"
+
+    def record(self, key: str, value) -> None:
+        if not self.dry_run:
+            self.records[key] = digest(value)
+
+    def save_records(self) -> None:
+        if self.dry_run or not (self.records or record_path().exists()):
+            return
+        path = record_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"version": version(), "entries": self.records}, indent=2) + "\n")
+
+    def changed_by_you(self, what: str) -> None:
+        self.note("skip", f"{what} was changed by you, so it was left as it is. To get this "
+                          "version, delete it (or its entry) and run the installer again.")
 
     def write(self, path: Path, text: str) -> str:
         """Write text to path atomically, after a backup. Returns a note about the backup."""
@@ -84,18 +177,26 @@ class Installer:
             raise
         return backup
 
-    def copy_subagent(self, source: Path, target: Path, agent: str) -> None:
+    def subagent(self, rel: str, target: Path, agent: str, key: str) -> None:
         if not self.subagents:
             return
-        if target.exists():
-            same = target.read_bytes() == source.read_bytes()
-            self.note("skip", f"{agent}: subagent {target} already exists"
-                      + ("" if same else " and differs from this version. It was left as it is."))
+        desired = (HERE / rel).read_text()
+        if not target.exists():
+            backup = self.write(target, desired)
+            self.record(key, desired)
+            self.note("added", f"{agent}: subagent {target}{backup}")
             return
-        if not self.dry_run:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-        self.note("added", f"{agent}: subagent {target}" + (" (dry run)" if self.dry_run else ""))
+        current = target.read_text()
+        state = self.ownership(key, current, desired, shipped(rel))
+        if state == "current":
+            self.record(key, desired)
+            self.note("skip", f"{agent}: subagent {target} is up to date")
+        elif state == "ours":
+            backup = self.write(target, desired)
+            self.record(key, desired)
+            self.note("updated", f"{agent}: subagent {target}{backup}")
+        else:
+            self.changed_by_you(f"{agent}: subagent {target}")
 
     # ----- Claude Code
 
@@ -106,47 +207,60 @@ class Installer:
         if not (cli or state.exists() or claude_dir.exists()):
             self.note("skip", "Claude Code: not found on this computer")
             return
-        if cli:
-            self.claude_with_cli(cli)
-        else:
-            self.claude_with_file(state)
-        self.copy_subagent(HERE / "integrations/claude-code/agy-reviewer.md",
-                           claude_dir / "agents/agy-reviewer.md", "Claude Code")
+        self.claude_server(cli, state)
+        self.subagent("integrations/claude-code/agy-reviewer.md",
+                      claude_dir / "agents/agy-reviewer.md", "Claude Code", "claude.subagent")
         if self.deny_rules:
             self.claude_deny_rule(claude_dir / "settings.json")
 
-    def claude_with_cli(self, cli: str) -> None:
-        get = subprocess.run([cli, "mcp", "get", NAME], capture_output=True, text=True)
-        if get.returncode == 0:
-            self.note("skip", f"Claude Code: a server named '{NAME}' already exists")
-            return
-        if self.dry_run:
-            self.note("added", f"Claude Code: would run `claude mcp add {NAME} --scope user -- ...` (dry run)")
-            return
-        add = subprocess.run([cli, "mcp", "add", NAME, "--scope", "user", "--", *COMMAND],
-                             capture_output=True, text=True)
-        if add.returncode != 0:
-            self.note("error", f"Claude Code: `claude mcp add` failed: {(add.stderr or add.stdout).strip()}")
-        else:
-            self.note("added", f"Claude Code: server '{NAME}' (user scope, with `claude mcp add`)")
-
-    def claude_with_file(self, state: Path) -> None:
-        # No `claude` command on PATH (for example, inside the desktop app): edit the user
-        # configuration file directly, adding only the one key.
+    def claude_server(self, cli: str | None, state: Path) -> None:
+        desired = {"type": "stdio", "command": COMMAND[0], "args": COMMAND[1:], "env": {}}
         data = load_json(state) if state.exists() else {}
         if data is None:
             self.note("error", f"Claude Code: {state} is not valid JSON. Nothing was changed.")
             return
-        servers = data.setdefault("mcpServers", {})
+        servers = data.get("mcpServers", {})
         if not isinstance(servers, dict):
             self.note("error", f"Claude Code: 'mcpServers' in {state} is not an object. Nothing was changed.")
             return
-        if NAME in servers:
-            self.note("skip", f"Claude Code: a server named '{NAME}' already exists in {state}")
+        current = servers.get(NAME)
+        if current is None:
+            if cli and subprocess.run([cli, "mcp", "get", NAME], capture_output=True).returncode == 0:
+                self.note("skip", f"Claude Code: a server named '{NAME}' already exists (not in the "
+                                  "user scope), so it was left as it is")
+                return
+            self.claude_set_server(cli, state, data, desired, "added")
             return
-        servers[NAME] = {"type": "stdio", "command": COMMAND[0], "args": COMMAND[1:], "env": {}}
+        how = self.ownership("claude.server", claude_server_shape(current), claude_server_shape(desired))
+        if how == "current":
+            self.record("claude.server", claude_server_shape(current))
+            self.note("skip", f"Claude Code: server '{NAME}' is up to date")
+        elif how == "ours":
+            self.claude_set_server(cli, state, data, desired, "updated")
+        else:
+            self.changed_by_you(f"Claude Code: server '{NAME}' in {state}")
+
+    def claude_set_server(self, cli, state: Path, data: dict, desired: dict, status: str) -> None:
+        if cli:
+            if self.dry_run:
+                self.note(status, f"Claude Code: server '{NAME}' with `claude mcp` (dry run)")
+                return
+            if status == "updated":
+                subprocess.run([cli, "mcp", "remove", NAME, "--scope", "user"], capture_output=True)
+            add = subprocess.run([cli, "mcp", "add", NAME, "--scope", "user", "--", *COMMAND],
+                                 capture_output=True, text=True)
+            if add.returncode != 0:
+                self.note("error", f"Claude Code: `claude mcp add` failed: {(add.stderr or add.stdout).strip()}")
+                return
+            self.record("claude.server", claude_server_shape(desired))
+            self.note(status, f"Claude Code: server '{NAME}' (user scope, with `claude mcp`)")
+            return
+        # No `claude` command on PATH (for example, inside the desktop app): edit the user
+        # configuration file directly, changing only the one key.
+        data.setdefault("mcpServers", {})[NAME] = desired
         backup = self.write(state, json.dumps(data, indent=2) + "\n")
-        self.note("added", f"Claude Code: server '{NAME}' in {state}{backup}")
+        self.record("claude.server", claude_server_shape(desired))
+        self.note(status, f"Claude Code: server '{NAME}' in {state}{backup}")
 
     def claude_deny_rule(self, settings: Path) -> None:
         data = load_json(settings) if settings.exists() else {}
@@ -176,23 +290,38 @@ class Installer:
             return
         config = codex_home / "config.toml"
         text = config.read_text() if config.exists() else ""
-        if re.search(r'(?m)^\s*\[\s*mcp_servers\s*\.\s*("agy"|agy)\s*\]', text):
-            self.note("skip", f"Codex: a server named '{NAME}' already exists in {config}")
-            return
         block = (f"[mcp_servers.{NAME}]\n"
                  f"command = {json.dumps(COMMAND[0])}\n"
                  f"args = [{', '.join(json.dumps(a) for a in COMMAND[1:])}]\n"
                  "tool_timeout_sec = 900\n")
-        new_text = (text.rstrip("\n") + "\n\n" if text.strip() else "") + block
         if not toml_ok(text):
             self.note("error", f"Codex: {config} is not valid TOML. Nothing was changed. Add this by hand:\n{block}")
             return
+        # The block runs from its [mcp_servers.agy] header to the next header.
+        m = re.search(r'(?ms)^[ \t]*\[\s*mcp_servers\s*\.\s*("agy"|agy)\s*\][^\n]*\n.*?(?=^[ \t]*\[|\Z)', text)
+        if m:
+            current = m.group(0).strip() + "\n"
+            how = self.ownership("codex.server", current, block)
+            if how == "current":
+                self.record("codex.server", block)
+                self.note("skip", f"Codex: server '{NAME}' is up to date")
+                return
+            if how == "theirs":
+                self.changed_by_you(f"Codex: server '{NAME}' in {config}")
+                return
+            rest = text[m.end():]
+            new_text = text[:m.start()] + block + ("\n" + rest.lstrip("\n") if rest.strip() else "")
+            status = "updated"
+        else:
+            new_text = (text.rstrip("\n") + "\n\n" if text.strip() else "") + block
+            status = "added"
         if not toml_ok(new_text):
-            self.note("error", f"Codex: adding the server would make {config} invalid. Nothing was changed. "
+            self.note("error", f"Codex: this change would make {config} invalid. Nothing was changed. "
                                f"Add this by hand:\n{block}")
             return
         backup = self.write(config, new_text)
-        self.note("added", f"Codex: server '{NAME}' in {config}{backup}")
+        self.record("codex.server", block)
+        self.note(status, f"Codex: server '{NAME}' in {config}{backup}")
 
     # ----- OpenCode
 
@@ -202,10 +331,15 @@ class Installer:
         if not (cli or config_dir.exists()):
             self.note("skip", "OpenCode: not found on this computer")
             return
-        template_text = (HERE / "integrations/opencode/opencode.jsonc").read_text()
-        template = json.loads(strip_jsonc(template_text.replace("/ABS/PATH", JSON_HERE))[0])
+        rel = "integrations/opencode/opencode.jsonc"
+        text = render_opencode((HERE / rel).read_text())
+        template = json.loads(strip_jsonc(text)[0])
+        if not self.deny_rules:
+            template.pop("permissions", None)
+            text = json.dumps(template, indent=2) + "\n"
         server = template["mcp"]["servers"][NAME]
-        rules = template["permissions"] if self.deny_rules else []
+        rules = template.get("permissions", [])
+        old_files = [render_opencode(t) for t in shipped(rel)]
 
         existing = [p for p in (config_dir / "opencode.jsonc", config_dir / "opencode.json") if p.exists()]
         if len(existing) > 1:
@@ -213,17 +347,35 @@ class Installer:
                                f"{config_dir}. Nothing was changed. Add the 'agy' server by hand.")
         elif not existing:
             target = config_dir / "opencode.jsonc"
-            text = template_text.replace("/ABS/PATH", JSON_HERE)
-            if not self.deny_rules:
-                text = json.dumps({k: v for k, v in template.items() if k != "permissions"}, indent=2) + "\n"
             backup = self.write(target, text)
+            self.record("opencode.file", text)
+            self.record("opencode.server", server)
             self.note("added", f"OpenCode: new configuration file {target}{backup}")
         else:
-            self.opencode_merge(existing[0], server, rules)
-        self.copy_subagent(HERE / "integrations/opencode/agy-reviewer.md",
-                           config_dir / "agents/agy-reviewer.md", "OpenCode")
+            path = existing[0]
+            how = self.ownership("opencode.file", path.read_text(), text, old_files)
+            if how == "current":
+                self.record("opencode.file", text)
+                self.note("skip", f"OpenCode: {path} is up to date")
+            elif how == "ours":
+                # The whole file is one that the installer made, unchanged: replace it with
+                # this version of the template, comments included.
+                backup = self.write(path, text)
+                self.record("opencode.file", text)
+                self.record("opencode.server", server)
+                self.note("updated", f"OpenCode: configuration file {path}{backup}")
+            else:
+                old_servers = []
+                for t in old_files:
+                    try:
+                        old_servers.append(json.loads(strip_jsonc(t)[0])["mcp"]["servers"][NAME])
+                    except (ValueError, KeyError, TypeError):
+                        pass
+                self.opencode_merge(path, server, rules, old_servers)
+        self.subagent("integrations/opencode/agy-reviewer.md",
+                      config_dir / "agents/agy-reviewer.md", "OpenCode", "opencode.subagent")
 
-    def opencode_merge(self, path: Path, server: dict, rules: list) -> None:
+    def opencode_merge(self, path: Path, server: dict, rules: list, old_servers: list) -> None:
         text = path.read_text()
         stripped, had_comments = strip_jsonc(text)
         try:
@@ -239,10 +391,20 @@ class Installer:
             self.note("error", f"OpenCode: 'mcp.servers' in {path} is not an object (an old V1 "
                                "configuration?). Nothing was changed.")
             return
-        added = []
+        changes, status = [], "added"
         if NAME not in servers:
             servers[NAME] = server
-            added.append(f"server '{NAME}'")
+            changes.append(f"server '{NAME}'")
+        else:
+            how = self.ownership("opencode.server", servers[NAME], server, old_servers)
+            if how == "ours":
+                servers[NAME] = server
+                changes.append(f"server '{NAME}' (new version)")
+                status = "updated"
+            elif how == "theirs":
+                self.changed_by_you(f"OpenCode: server '{NAME}' in {path}")
+            else:
+                self.record("opencode.server", server)
         perms = data.get("permissions")
         if rules and perms is not None and not isinstance(perms, list):
             self.note("error", f"OpenCode: 'permissions' in {path} is not a list. The deny rules were not added.")
@@ -250,22 +412,23 @@ class Installer:
         missing = [r for r in rules if r not in (perms or [])]
         if missing:
             data.setdefault("permissions", []).extend(missing)
-            added.append(f"{len(missing)} deny rule(s) for running agy from the shell")
-        if not added:
-            self.note("skip", f"OpenCode: '{NAME}' and its rules already exist in {path}")
+            changes.append(f"{len(missing)} deny rule(s) for running agy from the shell")
+        if not changes:
+            self.note("skip", f"OpenCode: '{NAME}' and its rules in {path} are up to date")
             return
         if had_comments:
             part = {}
-            if f"server '{NAME}'" in added:
+            if any(c.startswith("server") for c in changes):
                 part["mcp"] = {"servers": {NAME: server}}
             if missing:
                 part["permissions"] = missing
-            snippet = json.dumps(part, indent=2)
             self.note("manual", f"OpenCode: {path} has comments, and a rewrite would remove them. "
-                                f"Nothing was changed. Add this to the file by hand:\n{snippet}")
+                                f"Nothing was changed. Add this to the file by hand:\n"
+                                f"{json.dumps(part, indent=2)}")
             return
         backup = self.write(path, json.dumps(data, indent=2) + "\n")
-        self.note("added", f"OpenCode: {' and '.join(added)} in {path}{backup}")
+        self.record("opencode.server", server)
+        self.note(status, f"OpenCode: {' and '.join(changes)} in {path}{backup}")
 
 
 # --------------------------------------------------------------------------- helpers
@@ -351,7 +514,10 @@ def run_check() -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Add agy-mcp to your coding agents. It only adds; it never removes.")
+    ap = argparse.ArgumentParser(description="Add agy-mcp to your coding agents, or update what it "
+                                             "added before. It never removes or changes your own entries.")
+    ap.add_argument("--pull", action="store_true",
+                    help="first get the newest version with `git pull --ff-only`, then install it")
     ap.add_argument("--agents", default=",".join(AGENTS),
                     help="comma-separated: claude, codex, opencode (default: all that are installed)")
     ap.add_argument("--dry-run", action="store_true", help="show what would change, change nothing")
@@ -360,6 +526,18 @@ def main(argv: list[str] | None = None) -> int:
                     help="do not add the rules that stop agents from running agy from their shell")
     ap.add_argument("--skip-check", action="store_true", help="do not run the sandbox check first")
     a = ap.parse_args(argv)
+
+    if a.pull:
+        before = version()
+        pull = subprocess.run(["git", "-C", str(HERE), "pull", "--ff-only"], text=True)
+        if pull.returncode != 0:
+            print("error: `git pull --ff-only` failed, so nothing was installed. Fix it and "
+                  "run the installer again.", file=sys.stderr)
+            return 1
+        print(f"agy-mcp {before} -> {version()}")
+        # The installer itself may have changed: run the new one.
+        rest = [x for x in (argv if argv is not None else sys.argv[1:]) if x != "--pull"]
+        return subprocess.run([sys.executable, str(HERE / "install.py"), *rest]).returncode
 
     agents = [x.strip() for x in a.agents.split(",") if x.strip()]
     unknown = [x for x in agents if x not in AGENTS]
@@ -374,12 +552,13 @@ def main(argv: list[str] | None = None) -> int:
     inst = Installer(a.dry_run, not a.no_subagents, not a.no_deny_rules)
     for agent in agents:
         getattr(inst, agent)()
+    inst.save_records()
 
-    print("\nagy-mcp installer" + (" (dry run, nothing was changed)" if a.dry_run else "") + ":")
+    print(f"\nagy-mcp {version()} installer" + (" (dry run, nothing was changed)" if a.dry_run else "") + ":")
     for status, message in inst.lines:
         print(f"[{status:6}] {message}")
-    if any(s == "added" for s, _ in inst.lines) and not a.dry_run:
-        print("\nRestart your coding agents so that they load the new server.")
+    if any(s in ("added", "updated") for s, _ in inst.lines) and not a.dry_run:
+        print("\nRestart your coding agents so that they load the changes.")
     return 1 if any(s == "error" for s, _ in inst.lines) else 0
 
 

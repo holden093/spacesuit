@@ -101,7 +101,7 @@ The installer first runs `python3 agy_mcp.py check`. If a line of the output sho
 
 ### What the installer changes
 
-The installer only adds. It never removes or replaces a server, a rule, or a file. For each agent, it makes these changes:
+The installer adds agy-mcp, and on a later run it updates what it added. It never removes or changes your own servers, rules, or files. For each agent, it makes these changes:
 
 | Agent | Changes |
 | --- | --- |
@@ -111,17 +111,20 @@ The installer only adds. It never removes or replaces a server, a rule, or a fil
 
 The installer obeys these rules:
 
-- If an agent already has a server with the name `agy`, the installer does not change that server.
-- If a subagent file already exists, the installer does not change it.
+- The installer keeps a record of each entry and file that it writes, in `~/.local/state/agy-mcp/installed.json`. The record holds a fingerprint (a SHA-256 hash) of the content, not the content.
+- If an entry is the same as the new version, the installer does not change it.
+- If an entry is still the same as the installer wrote it, the installer replaces it with the new version. The installer also knows the files of older releases from the git history of this repository. Thus it also updates an install that is older than the record.
+- If you changed an entry, the installer does not change it. It shows the message "was changed by you". To get the new version, delete your entry and run the installer again.
 - Before the installer changes a file, it saves a copy with the name `<file>.bak-agy-mcp-<time>`.
 - If a file does not parse, the installer does not change it. It shows what to add by hand.
-- If the OpenCode file has comments, the installer does not change it, because a rewrite removes the comments. It shows what to add by hand.
+- If the installer made the OpenCode file and nobody changed it, the installer replaces the whole file with the new version, comments included. If you changed the file and it has comments, the installer does not change it, because a rewrite removes the comments. It shows what to add by hand.
 - If you run the installer two times, the second run changes nothing.
 
 To see the changes before they occur, run `./install.sh --dry-run`. These flags are also available:
 
 | Flag | Result |
 | --- | --- |
+| `--pull` | First gets the newest version with `git pull --ff-only`, then installs it. |
 | `--agents claude,codex,opencode` | Installs for these agents only. |
 | `--no-subagents` | Does not copy the agy-reviewer subagents. |
 | `--no-deny-rules` | Does not add the rules that stop agents from running `agy` in their shell. |
@@ -180,6 +183,14 @@ All environment variables are optional.
 | `AGY_MCP_LOG` | `~/.local/state/agy-mcp/calls.jsonl` | The call log. It holds metadata only, not prompts. |
 
 ## Maintenance
+
+To update agy-mcp to a new release, run this command, then restart your agents:
+
+```bash
+./agy-mcp/install.sh --pull
+```
+
+Your agents start `agy_mcp.py` from this folder. Thus `git pull` alone updates the server code. The installer also updates the entries in the configuration of your agents and the subagent files, if the new release changed them.
 
 agy changes often. agy-mcp uses only the flags from the official agy documentation. From the JSON output of agy, it reads only `response`, `status`, `conversation_id`, and `error`. After each agy update, run `python3 agy_mcp.py check` and one `ask`. The check reads `agy --help` and shows a warning if a flag that agy-mcp uses is not in the list.
 

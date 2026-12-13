@@ -1,6 +1,7 @@
 """Tests for install.py in a fake home folder. Run: python3 -m unittest discover -s tests"""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -136,6 +137,98 @@ class InstallTests(unittest.TestCase):
         mode = self.path(".claude.json").stat().st_mode & 0o777
         self.assertEqual(mode & 0o077, 0, oct(mode))
         self.assertEqual(list(self.home.rglob("*.agy-mcp-tmp")), [])
+
+    # ----- updates
+
+    def git_version(self, rev, rel):
+        return subprocess.run(["git", "-C", str(ROOT), "show", f"{rev}:{rel}"], check=True,
+                              capture_output=True, text=True).stdout
+
+    def records(self):
+        return json.loads(self.path(".local/state/agy-mcp/installed.json").read_text())["entries"]
+
+    def test_older_release_is_updated_from_git_history(self):
+        # Files exactly as the first release installed them, with no record yet.
+        old_agent = self.git_version("b08c334", "integrations/claude-code/agy-reviewer.md")
+        old_oc = self.git_version("b08c334", "integrations/opencode/opencode.jsonc").replace(
+            "/ABS/PATH", str(ROOT))
+        self.assertNotEqual(old_agent, (ROOT / "integrations/claude-code/agy-reviewer.md").read_text())
+        agent = self.path(".claude/agents/agy-reviewer.md")
+        agent.parent.mkdir()
+        agent.write_text(old_agent)
+        self.path(".config/opencode/opencode.jsonc").write_text(old_oc)
+        p = self.install("--agents", "claude,opencode")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(agent.read_text(), (ROOT / "integrations/claude-code/agy-reviewer.md").read_text())
+        oc = self.path(".config/opencode/opencode.jsonc").read_text()
+        self.assertIn("// agy-mcp for OpenCode", oc)          # comments kept
+        self.assertIn('"resource": "*/agy",', oc)             # new rules in
+        self.assertIn("[updated] Claude Code: subagent", p.stdout)
+        self.assertIn("[updated] OpenCode: configuration file", p.stdout)
+        self.assertEqual(len(list(self.home.rglob("*.bak-agy-mcp-*"))), 2)
+
+    def test_recorded_entries_are_updated_when_the_repository_moves(self):
+        self.install()
+        # Act as if an earlier release, in another folder, wrote these entries.
+        old = ["python3", "/old/place/agy_mcp.py", "serve"]
+        claude = json.loads(self.path(".claude.json").read_text())
+        claude["mcpServers"]["agy"]["args"] = old[1:]
+        claude["mcpServers"]["other"] = {"command": "x"}
+        self.path(".claude.json").write_text(json.dumps(claude))
+        codex_old = '[mcp_servers.agy]\ncommand = "python3"\nargs = ["/old/place/agy_mcp.py", "serve"]\ntool_timeout_sec = 900\n'
+        self.path(".codex/config.toml").write_text('model = "gpt"\n\n' + codex_old + '\n[mcp_servers.other]\ncommand = "x"\n')
+        sys.path.insert(0, str(ROOT))
+        import install
+        rec_file = self.path(".local/state/agy-mcp/installed.json")
+        rec = json.loads(rec_file.read_text())
+        rec["entries"]["claude.server"] = install.digest({"type": "stdio", "command": "python3", "args": old[1:]})
+        rec["entries"]["codex.server"] = install.digest(codex_old)
+        rec_file.write_text(json.dumps(rec))
+
+        p = self.install("--agents", "claude,codex")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        claude = json.loads(self.path(".claude.json").read_text())
+        self.assertEqual(claude["mcpServers"]["agy"]["args"], SERVER_ARGS)
+        self.assertEqual(claude["mcpServers"]["other"], {"command": "x"})
+        codex = tomllib.loads(self.path(".codex/config.toml").read_text())
+        self.assertEqual(codex["mcp_servers"]["agy"]["args"], SERVER_ARGS)
+        self.assertEqual(codex["mcp_servers"]["other"], {"command": "x"})
+        self.assertEqual(codex["model"], "gpt")
+        self.assertEqual(p.stdout.count("[updated]"), 2, p.stdout)
+
+    def test_entries_changed_by_you_are_kept(self):
+        self.install()
+        agent = self.path(".claude/agents/agy-reviewer.md")
+        agent.write_text(agent.read_text() + "\nMy own extra rule.\n")
+        claude = json.loads(self.path(".claude.json").read_text())
+        claude["mcpServers"]["agy"]["args"] = ["/my/fork/agy_mcp.py", "serve"]
+        self.path(".claude.json").write_text(json.dumps(claude))
+        before = self.snapshot()
+        p = self.install("--agents", "claude")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(p.stdout.count("was changed by you"), 2, p.stdout)
+
+    def test_pull_gets_the_new_version_first(self):
+        # "upstream" has this working copy (commit A) and then one newer release (commit B).
+        upstream = self.home / "upstream"
+        shutil.copytree(ROOT, upstream, ignore=shutil.ignore_patterns("__pycache__"))
+        git = lambda repo, *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t",
+                                               "-c", "user.email=t@t", *a], check=True,
+                                              capture_output=True, text=True).stdout.strip()
+        git(upstream, "add", "-A")
+        git(upstream, "commit", "-q", "--allow-empty", "-m", "A")
+        a_rev = git(upstream, "rev-parse", "HEAD")
+        git(upstream, "commit", "-q", "--allow-empty", "-m", "B")
+        clone = self.home / "clone"
+        subprocess.run(["git", "clone", "-q", str(upstream), str(clone)], check=True)
+        git(clone, "reset", "-q", "--hard", a_rev)
+        p = subprocess.run([sys.executable, str(clone / "install.py"), "--pull", "--skip-check",
+                            "--dry-run", "--agents", "claude"], env=self.env,
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(git(clone, "rev-parse", "HEAD"), git(upstream, "rev-parse", "HEAD"))
+        self.assertIn("installer (dry run", p.stdout)
 
     def test_dry_run_changes_nothing(self):
         before = self.snapshot()

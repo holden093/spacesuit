@@ -42,6 +42,10 @@ If the line "bwrap starts" fails, the system blocks the sandbox. Some Linux dist
 
 If you use distrobox, do all of these steps in the same distrobox container. Then agy, agy-mcp, and your agent use the same home folder and the same agy login.
 
+## Update agy-mcp
+
+To get a new release, run `./agy-mcp/install.sh --pull`, then restart your coding agents. The installer gets the new version with git. Then it updates the parts that it installed before. If you changed a part, for example the subagent file, the installer does not change that part, and it tells you so.
+
 ## Connect a different coding agent
 
 Each agent that supports MCP can use agy-mcp. Give the agent these three facts:
