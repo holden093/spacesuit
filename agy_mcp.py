@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """agy-mcp: a read-only bridge from other coding agents to the Antigravity CLI (agy).
 
-Every agy run happens inside a bubblewrap (bwrap) sandbox where the whole
-filesystem is read-only, except agy's own state directory and a private /tmp.
-agy is also started in plan mode, but the sandbox is what actually enforces
-read-only.
+Every agy run happens in the bubblewrap sandbox of agy_sandbox.py: agy sees only the
+project (read-only) and its own state folders, and reaches D-Bus only for its keyring
+login. agy also starts in plan mode, but the sandbox is what enforces read-only.
 
-Zero dependencies: needs only python3 (3.9+), bwrap and agy.
+Needs python3 (3.11+), bwrap, xdg-dbus-proxy and agy. No Python packages.
 
 Usage:
     agy_mcp.py serve                      # MCP server over stdio
@@ -15,30 +14,15 @@ Usage:
     agy_mcp.py models
     agy_mcp.py check                      # verify the sandbox on this machine
 
-Configuration (environment variables, all optional):
-    AGY_MCP_AGY             path to agy             (default: agy on PATH, else ~/.local/bin/agy)
-    AGY_MCP_BWRAP           path to bwrap           (default: bwrap on PATH)
-    AGY_MCP_WRITABLE        ':'-separated dirs agy may write (default: ~/.gemini,
-                            ~/.config/antigravity, ~/.cache/antigravity)
-    AGY_MCP_HIDE            ':'-separated paths hidden from agy (default: SSH,
-                            GPG, cloud and other credential locations)
-    AGY_MCP_TIMEOUT         seconds per agy run     (default: 600)
-    AGY_MCP_MODELS          ','-separated allowlist of models (default: any)
-    AGY_MCP_DEFAULT_MODEL   model used when the caller names none
-    AGY_MCP_MAX_CONCURRENT  parallel agy runs       (default: 2)
-    AGY_MCP_LOG             JSONL call log          (default: ~/.local/state/agy-mcp/calls.jsonl)
+Configuration: optional AGY_MCP_* environment variables, listed in README.md.
 """
 from __future__ import annotations
 
 import argparse
-import contextlib
-import select
-import tempfile
 import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import threading
@@ -46,37 +30,18 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "0.5.0"
+sys.path.insert(0, str(Path(__file__).resolve().parent)) if str(Path(__file__).resolve().parent) not in sys.path else None
+from agy_sandbox import (  # noqa: E402  (the sandbox lives next to this file)
+    AgyError, SandboxConfig, check_sandbox, check_workspace, find_project_hidden, kill, probe,
+    resolve_cwd,
+    run_sandboxed, run_streaming,
+)
+
+VERSION = "0.6.0"
 MAX_JOBS = 20       # background jobs kept in memory
 MAX_JOB_WAIT = 50   # seconds agy_job may block, to stay under client timeouts
 MAX_PROMPT_BYTES = 120_000  # one argv string may not exceed 128 KiB on Linux
 EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"]
-# Every home folder and removable-media folder is hidden behind an empty tmpfs.
-# agy then sees only what is listed below, plus the project folder.
-DEFAULT_HOME_ROOTS = ["/home", "/var/home", "/root", "/mnt", "/media", "/run/media", "/run/user", "~"]
-# agy's state: visible read-only as a whole, so agy reads its login and configuration...
-DEFAULT_STATE_READONLY = ["~/.gemini"]
-# ...and writable only where it keeps conversations, logs, caches and its login token.
-DEFAULT_WRITABLE = ["~/.gemini/antigravity-cli", "~/.gemini/antigravity-unified-session",
-                    "~/.config/antigravity", "~/.cache/antigravity"]
-# Inside the writable folders, these hold settings and code that agy loads on its next run
-# (also outside the sandbox). They stay read-only, so one run cannot change the next.
-DEFAULT_PROTECTED = ["~/.gemini/antigravity-cli/settings.json", "~/.gemini/antigravity-cli/builtin",
-                     "~/.gemini/antigravity-cli/bin", "~/.gemini/antigravity-cli/updater"]
-# Hidden last, in case a home root above is removed from the list.
-DEFAULT_HIDDEN = [
-    "~/.ssh", "~/.gnupg", "~/.aws", "~/.azure", "~/.kube", "~/.docker",
-    "~/.config/gh", "~/.config/gcloud", "~/.password-store",
-    "~/.local/share/keyrings", "~/.netrc", "~/.git-credentials", "~/.pypirc", "~/.npmrc",
-    "/run/docker.sock", "/var/run/docker.sock", "/run/podman",
-]
-# Only these environment variables reach agy (plus LC_* and AGY_MCP_PASS_ENV).
-ENV_KEEP = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TERM", "TZ",
-            "http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-            "SSL_CERT_FILE", "SSL_CERT_DIR"]
-# Git settings forced for every git command in the sandbox: a repository cannot use
-# core.fsmonitor to run a program when git reads the working tree.
-GIT_SAFE_CONFIG = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null")]
 REF_RE = re.compile(r"^[A-Za-z0-9._/~^@{}-]+(\.\.\.?[A-Za-z0-9._/~^@{}-]+)?$")
 ID_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
 # Commands agy may run without asking. Headless agy cannot ask, so anything else is refused.
@@ -95,17 +60,7 @@ READ_ONLY_NOTE = (
 )
 
 
-class AgyError(Exception):
-    """An error worth showing to the calling agent as-is."""
-
-
 # --------------------------------------------------------------------------- config
-
-def _paths(name: str, default: list[str]) -> list[Path]:
-    raw = os.environ.get(name)
-    items = raw.split(":") if raw is not None else default
-    return [Path(os.path.expanduser(p)).resolve() for p in items if p.strip()]
-
 
 def _home_bin(name: str) -> str | None:
     """agy's installer puts it in $HOME/.local/bin, which may be missing from PATH
@@ -114,31 +69,19 @@ def _home_bin(name: str) -> str | None:
     return str(p) if os.access(p, os.X_OK) else None
 
 
-class Config:
+class Config(SandboxConfig):
     def __init__(self) -> None:
+        super().__init__()
         env = os.environ.get
         self.agy = env("AGY_MCP_AGY") or shutil.which("agy") or _home_bin("agy")
-        self.bwrap = env("AGY_MCP_BWRAP") or shutil.which("bwrap")
-        self.home_roots = _paths("AGY_MCP_HOME_ROOTS", DEFAULT_HOME_ROOTS)
-        self.state_readonly = _paths("AGY_MCP_STATE_READONLY", DEFAULT_STATE_READONLY)
-        self.writable = _paths("AGY_MCP_WRITABLE", DEFAULT_WRITABLE)
-        self.protected = _paths("AGY_MCP_PROTECTED", DEFAULT_PROTECTED)
-        self.hidden = _paths("AGY_MCP_HIDE", DEFAULT_HIDDEN)
-        self.expose = _paths("AGY_MCP_EXPOSE", [])
-        # agy keeps its login in the system keyring and reads it over the D-Bus session bus.
-        bus = Path(f"/run/user/{os.getuid()}/bus")
-        self.dbus_mode = env("AGY_MCP_DBUS", "filter")  # filter | open | off
-        self.dbus = bus if self.dbus_mode != "off" and bus.exists() else None
-        self.dbus_proxy = env("AGY_MCP_DBUS_PROXY") or shutil.which("xdg-dbus-proxy")
-        if self.dbus and self.dbus_mode == "filter" and not self.dbus_proxy:
-            self.dbus_mode = "open"  # no filter program: check() warns about it
-        self.pass_env = [v.strip() for v in env("AGY_MCP_PASS_ENV", "").split(",") if v.strip()]
         self.timeout = int(env("AGY_MCP_TIMEOUT", "600"))
         self.models = [m.strip() for m in env("AGY_MCP_MODELS", "").split(",") if m.strip()]
         self.default_model = env("AGY_MCP_DEFAULT_MODEL") or None
+        self.tool_models = parse_tool_models(env("AGY_MCP_TOOL_MODELS", ""))
         self.log_path = Path(os.path.expanduser(
             env("AGY_MCP_LOG", "~/.local/state/agy-mcp/calls.jsonl")))
         self.slots = threading.BoundedSemaphore(max(1, int(env("AGY_MCP_MAX_CONCURRENT", "2"))))
+
 
     def require_agy(self) -> str:
         if not self.agy:
@@ -146,235 +89,45 @@ class Config:
                            "interactively to sign in, or set AGY_MCP_AGY.")
         return self.agy
 
-    def masked_roots(self) -> list[Path]:
-        """Existing home roots, symlinks resolved, without roots nested in other roots."""
-        roots = sorted({p for p in self.home_roots if p.is_dir() and p != Path("/")}, key=lambda p: len(p.parts))
-        out: list[Path] = []
-        for r in roots:
-            if not any(r == o or o in r.parents for o in out):
-                out.append(r)
-        return out
-
-    def exposed(self) -> list[Path]:
-        """Paths shown read-only inside the masked roots: agy itself and AGY_MCP_EXPOSE."""
-        paths = list(self.expose)
-        if self.agy:
-            # Both the path that we run and the file that it points to.
-            paths += [Path(os.path.abspath(self.agy)), Path(self.agy).resolve()]
-        return paths
-
-    def sandbox_env(self) -> dict:
-        keep = set(ENV_KEEP) | set(self.pass_env)
-        env = {k: v for k, v in os.environ.items() if k in keep or k.startswith("LC_")}
-        if self.dbus:
-            env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={self.dbus}"
-            env["XDG_RUNTIME_DIR"] = str(self.dbus.parent)
-        env["GIT_CONFIG_COUNT"] = str(len(GIT_SAFE_CONFIG))
-        for n, (key, value) in enumerate(GIT_SAFE_CONFIG):
-            env[f"GIT_CONFIG_KEY_{n}"] = key
-            env[f"GIT_CONFIG_VALUE_{n}"] = value
-        return env
-
-
-# --------------------------------------------------------------------------- sandbox
-
-def sandbox_argv(cfg: Config, cwd: Path, cmd: list[str], bus: Path | None = None) -> list[str]:
-    """Wrap cmd in bwrap. Mount order matters: later mounts cover earlier ones.
-
-    1. The whole system read-only, with private /tmp, /dev/shm, /proc and PID namespace.
-    2. Every home and media folder replaced by an empty tmpfs.
-    3. Read-only: agy itself, agy's state folders, the project.
-    4. Writable: agy's conversation, log and cache folders.
-    5. Read-only again: agy's settings and code inside those writable folders.
-    6. Hidden: credential paths and container sockets, last, so nothing above shows them.
-    """
-    if not cfg.bwrap:
-        raise AgyError("bwrap (bubblewrap) not found. Install it or set AGY_MCP_BWRAP.")
-    a = [cfg.bwrap,
-         "--ro-bind", "/", "/",
-         "--dev", "/dev",
-         "--proc", "/proc",
-         "--tmpfs", "/tmp",
-         "--tmpfs", "/dev/shm",
-         "--unshare-pid", "--unshare-ipc", "--unshare-uts",
-         "--die-with-parent",
-         "--new-session"]
-    for p in cfg.masked_roots():
-        a += ["--tmpfs", str(p)]
-    def by_depth(paths):  # parents before children, so a child mount is not covered
-        return sorted(paths, key=lambda p: len(p.parts))
-    shown = [*cfg.exposed(), *cfg.state_readonly, cwd]
-    for p in by_depth(shown):
-        if p.exists():
-            a += ["--ro-bind", str(p), str(p)]
-    for p in by_depth(cfg.writable):
-        if p.exists():
-            a += ["--bind", str(p), str(p)]
-    for p in by_depth(cfg.protected):
-        if p.exists():
-            a += ["--ro-bind", str(p), str(p)]
-    if bus and cfg.dbus:
-        # The filtered (or, without a filter, the real) session bus at its usual place.
-        a += ["--ro-bind", str(bus), str(cfg.dbus)]
-    roots = cfg.masked_roots()
-    for p in cfg.hidden:
-        inside = lambda q: q == p or q in p.parents
-        if any(inside(r) for r in roots) and not any(inside(x) for x in [*shown, *cfg.writable]):
-            continue  # already hidden by an empty home root; a mount would only show it exists
-        if p.is_dir():
-            a += ["--tmpfs", str(p)]
-        elif p.exists():
-            a += ["--ro-bind", "/dev/null", str(p)]
-    return a + ["--chdir", str(cwd), "--", *cmd]
-
-
-# The agy flags that agy-mcp passes. check() looks for each one in `agy --help`.
-AGY_FLAGS = ["--print", "--mode", "--output-format", "--print-timeout", "--settings",
-             "--model", "--effort", "--conversation", "--json-schema"]
-
-# Bus names that agy may talk to through the filter: only the keyring (Secret Service).
-DBUS_TALK = ["org.freedesktop.secrets"]
-
-
-@contextlib.contextmanager
-def dbus_filter(cfg: Config):
-    """Yield the socket to show as the session bus in the sandbox, or None.
-
-    With xdg-dbus-proxy (the filter that Flatpak uses), agy reaches only the keyring.
-    Without it, agy reaches the whole session bus, and check() warns about it."""
-    if not cfg.dbus:
-        yield None
-        return
-    if cfg.dbus_mode != "filter":
-        yield cfg.dbus
-        return
-    tmp = Path(tempfile.mkdtemp(prefix="agy-mcp-bus-"))
-    sock = tmp / "bus"
-    ready_r, ready_w = os.pipe()
-    proxy = subprocess.Popen(
-        [cfg.dbus_proxy, f"--fd={ready_w}", f"unix:path={cfg.dbus}", str(sock), "--filter",
-         *[f"--talk={n}" for n in DBUS_TALK]],
-        pass_fds=(ready_w,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, start_new_session=True)
-    os.close(ready_w)
-    try:
-        ok, _, _ = select.select([ready_r], [], [], 10)
-        if not ok or not os.read(ready_r, 1):
-            raise AgyError("xdg-dbus-proxy did not start. Set AGY_MCP_DBUS=open to run without "
-                           "the filter, or AGY_MCP_DBUS=off to give agy no D-Bus access.")
-        yield sock
-    finally:
-        os.close(ready_r)  # the proxy stops when this end closes
-        try:
-            proxy.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proxy.kill()
-            proxy.wait()
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
-def run_sandboxed(cfg: Config, cmd: list[str], cwd: Path, timeout: int,
-                  on_start=None) -> tuple[int, str, str]:
-    with dbus_filter(cfg) as bus:
-        return _run_sandboxed(cfg, cmd, cwd, timeout, on_start, bus)
-
-
-def _run_sandboxed(cfg, cmd, cwd, timeout, on_start, bus) -> tuple[int, str, str]:
-    argv = sandbox_argv(cfg, cwd, cmd, bus)
-    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, start_new_session=True,
-                            env=cfg.sandbox_env())
-    if on_start:
-        on_start(proc)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        kill(proc)
-        proc.communicate()
-        raise AgyError(f"agy did not finish within {timeout}s and was stopped.")
-    return proc.returncode, out, err
-
-
-def run_streaming(cfg: Config, cmd: list[str], cwd: Path, timeout: int,
-                  on_start=None, on_line=None) -> tuple[int, str, str]:
-    """Like run_sandboxed, but hands each stdout line to on_line as it arrives."""
-    with dbus_filter(cfg) as bus:
-        return _run_streaming(cfg, cmd, cwd, timeout, on_start, on_line, bus)
-
-
-def _run_streaming(cfg, cmd, cwd, timeout, on_start, on_line, bus) -> tuple[int, str, str]:
-    argv = sandbox_argv(cfg, cwd, cmd, bus)
-    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, start_new_session=True,
-                            env=cfg.sandbox_env())
-    if on_start:
-        on_start(proc)
-    timed_out = threading.Event()
-
-    def expire():
-        timed_out.set()
-        kill(proc)
-
-    timer = threading.Timer(timeout, expire)
-    timer.daemon = True
-    timer.start()
-    err_parts: list[str] = []
-    err_reader = threading.Thread(target=lambda: err_parts.append(proc.stderr.read()), daemon=True)
-    err_reader.start()
-    out_lines = []
-    try:
-        for line in proc.stdout:
-            out_lines.append(line)
-            if on_line:
-                try:
-                    on_line(line)
-                except Exception:  # a progress callback must never break the run
-                    pass
-        proc.wait()
-    finally:
-        timer.cancel()
-        err_reader.join(timeout=5)
-    if timed_out.is_set():
-        raise AgyError(f"agy did not finish within {timeout}s and was stopped.")
-    return proc.returncode, "".join(out_lines), "".join(err_parts)
-
-
-def kill(proc: subprocess.Popen) -> None:
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
+    def extra_expose(self) -> list[Path]:
+        if not self.agy:
+            return []
+        # Both the path that we run and the file that it points to.
+        return [Path(os.path.abspath(self.agy)), Path(self.agy).resolve()]
 
 
 # --------------------------------------------------------------------------- agy calls
 
-def resolve_cwd(cfg: Config, cwd: str | None) -> Path:
-    p = Path(os.path.expanduser(cwd)).resolve() if cwd else Path.cwd().resolve()
-    if not p.is_dir():
-        raise AgyError(f"cwd is not a directory: {p}")
-    check_workspace(cfg, p)
-    return p
+TOOL_KINDS = ("ask", "review")
+
+# The agy flags that agy-mcp passes. check() looks for each one in `agy --help`.
+AGY_FLAGS = ["--print", "--mode", "--output-format", "--print-timeout", "--settings",
+             "--model", "--effort", "--conversation", "--json-schema"]
+# The agy subcommands that agy_models() runs.
+AGY_SUBCOMMANDS = ["models", "usage"]
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
-def check_workspace(cfg: Config, p: Path) -> None:
-    """Refuse a project folder that would undo the sandbox when it is mounted."""
-    def related(a: Path, b: Path) -> bool:
-        return a == b or a in b.parents or b in a.parents
-    if p == Path("/"):
-        raise AgyError("cwd cannot be the root folder. Use a project folder.")
-    for r in cfg.masked_roots():
-        if p == r or p in r.parents:
-            raise AgyError(f"cwd {p} is or contains the home folder {r}. Use a project folder.")
-    for q in [*cfg.state_readonly, *cfg.writable, *cfg.protected]:
-        if related(p, q):
-            raise AgyError(f"cwd {p} overlaps agy's own folder {q}. Use a project folder.")
-    for h in cfg.hidden:
-        if p == h or p in h.parents or h in p.parents:
-            raise AgyError(f"cwd {p} overlaps the hidden path {h}. Use a project folder.")
+def parse_tool_models(raw: str) -> dict[str, str]:
+    """AGY_MCP_TOOL_MODELS: "ask=model-a,review=model-b". "agy_ask" works as a key too."""
+    out = {}
+    for item in raw.split(","):
+        if not item.strip():
+            continue
+        key, sep, value = item.partition("=")
+        key = key.strip().removeprefix("agy_")
+        if not sep or not value.strip() or key not in TOOL_KINDS:
+            raise AgyError(f"AGY_MCP_TOOL_MODELS: cannot read {item.strip()!r}. Use for example "
+                           f"\"ask=model-a,review=model-b\". Tools: {', '.join(TOOL_KINDS)}.")
+        out[key] = value.strip()
+    return out
 
 
-def pick_model(cfg: Config, model: str | None) -> str | None:
-    model = model or cfg.default_model or (cfg.models[0] if cfg.models else None)
+def pick_model(cfg: Config, model: str | None, tool: str = "ask") -> str | None:
+    """The model that a call names, else the default for its tool, else the general default,
+    else the first allowed model, else none (agy's own default)."""
+    model = (model or cfg.tool_models.get(tool) or cfg.default_model
+             or (cfg.models[0] if cfg.models else None))
     if model and cfg.models and model not in cfg.models:
         raise AgyError(f"model {model!r} is not allowed here. Allowed: {', '.join(cfg.models)}")
     return model
@@ -394,7 +147,7 @@ def agy_prompt(cfg: Config, prompt: str, cwd: Path, *, model: str | None = None,
     if size > MAX_PROMPT_BYTES:
         raise AgyError(f"prompt is {size} bytes; the limit is {MAX_PROMPT_BYTES}. "
                        "Point agy at files instead of pasting their content.")
-    model = pick_model(cfg, model)
+    model = pick_model(cfg, model, tool)
     cmd = [agy, f"--print={prompt}", "--mode", "plan", "--output-format", "stream-json",
            "--print-timeout", f"{cfg.timeout}s", f"--settings={AGY_SETTINGS}"]
     # No --disable-slash-commands: agy 1.5.30 then ignores --mode plan. Prompts always
@@ -417,6 +170,9 @@ def agy_prompt(cfg: Config, prompt: str, cwd: Path, *, model: str | None = None,
         if message and on_progress:
             on_progress(message)
 
+    project_hidden, truncated = find_project_hidden(cfg, cwd)
+    if truncated and on_progress:
+        on_progress("agy-mcp: the search for secret files stopped at a limit; some deep files may be visible")
     with cfg.slots:
         if cancelled and cancelled():
             # Cancelled while it waited for a free slot: never start agy, use no quota.
@@ -424,7 +180,8 @@ def agy_prompt(cfg: Config, prompt: str, cwd: Path, *, model: str | None = None,
         if on_progress:
             on_progress("agy started")
         started = time.monotonic()
-        rc, out, err = run_streaming(cfg, cmd, cwd, cfg.timeout + 30, on_start, on_line)
+        rc, out, err = run_streaming(cfg, cmd, cwd, cfg.timeout + 30, on_start, on_line,
+                                     project_hidden=project_hidden)
         duration = time.monotonic() - started
     result = parse_envelope(rc, out, err)
     result.update(model=model, duration_s=round(duration, 1))
@@ -623,8 +380,16 @@ def agy_models(cfg: Config, cwd: Path) -> str:
         if rc != 0:
             body = f"(exit code {rc})\n{body}"
         sections.append(f"## {title}\n{body}")
-    allow = f"\n\nThis server only allows: {', '.join(cfg.models)}" if cfg.models else ""
-    return "\n\n".join(sections) + allow
+    return "\n\n".join(sections) + "\n\n" + model_defaults(cfg)
+
+
+def model_defaults(cfg: Config) -> str:
+    """One line on the models that this server uses when a call names none."""
+    parts = [f"agy_{t}: {pick_model(cfg, None, t) or 'the agy default'}" for t in TOOL_KINDS]
+    text = "When a call names no model, this server uses: " + ", ".join(parts) + "."
+    if cfg.models:
+        text += f" Allowed models: {', '.join(cfg.models)}."
+    return text
 
 
 def format_result(r: dict) -> str:
@@ -663,7 +428,8 @@ def log_call(cfg: Config, **fields) -> None:
 
 PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 _COMMON = {
-    "model": {"type": "string", "description": "agy model id (see agy_models). Omit for the default."},
+    "model": {"type": "string", "description": "agy model id. Omit it to use the default that the "
+              "user set for this tool. Set it only when the user names a model (agy_models lists them)."},
     "effort": {"type": "string", "enum": EFFORTS, "description": "Reasoning effort, if the model supports it."},
     "cwd": {"type": "string", "description": "Project directory agy works in. Defaults to the server's directory."},
     "background": {"type": "boolean", "description": (
@@ -804,7 +570,7 @@ class Server:
                 "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "agy-mcp", "version": VERSION},
-                "instructions": INSTRUCTIONS,
+                "instructions": INSTRUCTIONS + " " + model_defaults(self.cfg),
             })
         elif method == "ping":
             self.reply(rid, {})
@@ -961,99 +727,25 @@ def text_result(text: str, error: bool = False) -> dict:
 def check(cfg: Config, cwd: Path) -> int:
     """Prove on this machine that the sandbox hides and blocks what it should.
     Returns 0 only when no probe failed."""
-    results: list[tuple[bool | str | None, str, str]] = []
+    results = check_sandbox(cfg, cwd)
 
-    def probe(label: str, script: str, *args: str, want_ok: bool = True) -> None:
-        try:
-            rc, out, err = run_sandboxed(cfg, ["sh", "-c", script, "probe", *args], cwd, 30)
-        except AgyError as e:
-            results.append((False, label, str(e)))
-            return
-        results.append(((rc == 0) == want_ok, label, (out + err).strip()[:200]))
+    def probe_(label: str, script: str, *args: str, want_ok: bool = True) -> None:
+        results.append(probe(cfg, cwd, label, script, *args, want_ok=want_ok))
 
-    name = ".agy-mcp-write-probe"
-    write = 'echo x > "$1"'
-    probe("bwrap starts", "true")
-    probe(f"cannot write in the project ({cwd})", write, str(cwd / name), want_ok=False)
-    if (cwd / name).exists():
-        (cwd / name).unlink()
-
-    shown = [*cfg.exposed(), *cfg.state_readonly, *cfg.writable, cwd, *([cfg.dbus] if cfg.dbus else [])]
-
-    def private_entry(folder: Path, depth: int = 0) -> Path | None:
-        """A real entry of folder that agy must not see. Goes down into folders that hold
-        something we show, so /run/user/1000 gives for example /run/user/1000/pipewire-0."""
-        try:
-            names = sorted(os.listdir(folder))
-        except OSError:
-            return None  # not readable by this user anyway
-        for e in names:
-            q = folder / e
-            holds = [x for x in shown if x == q or q in x.parents]
-            if not holds:
-                return q
-            if depth < 4 and q.is_dir() and q not in holds:
-                found = private_entry(q, depth + 1)
-                if found:
-                    return found
-        return None
-
-    for root in cfg.masked_roots():
-        entry = private_entry(root)
-        if entry is not None:
-            probe(f"hidden: {entry}", '[ ! -e "$1" ]', str(entry))
-    home = Path.home().resolve()
-    probe(f"writes to the home folder do not reach the disk ({home})", write, str(home / name))
-    if (home / name).exists():
-        results.append((False, "writes to the home folder do not reach the disk", "the probe file is on disk"))
-        (home / name).unlink()
-
-    for w in cfg.writable:
-        if w.is_dir():
-            probe(f"can write agy state ({w})", 'echo x > "$1/' + name + '" && rm "$1/' + name + '"', str(w))
-    for r in [*cfg.state_readonly, *cfg.protected]:
-        if r.is_dir():
-            probe(f"agy cannot change {r}", write, str(r / name), want_ok=False)
-            if (r / name).exists():
-                (r / name).unlink()
-        elif r.is_file():
-            probe(f"agy cannot change {r}", ': >> "$1"', str(r), want_ok=False)
-    for h in cfg.hidden:
-        if h.is_dir() and any(h.iterdir()):
-            probe(f"hidden: {h}", '[ -z "$(ls -A "$1")" ]', str(h))
-        elif h.is_file() and h.stat().st_size > 0:
-            probe(f"hidden: {h}", '[ ! -s "$1" ]', str(h))
-
-    os.environ["AGY_MCP_ENV_PROBE"] = "visible"
-    try:
-        probe("environment variables are not passed on", '[ -z "${AGY_MCP_ENV_PROBE:-}" ]')
-    finally:
-        del os.environ["AGY_MCP_ENV_PROBE"]
-    probe("other processes are not visible", '[ "$(ls /proc | grep -c "^[0-9][0-9]*$")" -lt 10 ]')
-    ping = ('dbus-send --session --print-reply --dest="$1" "$2" org.freedesktop.DBus.Peer.Ping'
-            ' >/dev/null 2>&1')
-    if cfg.dbus and cfg.dbus_mode == "filter":
-        if shutil.which("dbus-send"):
-            probe("D-Bus filter: the keyring can be reached", ping,
-                  "org.freedesktop.secrets", "/org/freedesktop/secrets")
-            probe("D-Bus filter: systemd cannot be reached (no programs outside the sandbox)",
-                  ping, "org.freedesktop.systemd1", "/org/freedesktop/systemd1", want_ok=False)
-        else:
-            results.append((None, "D-Bus filter", "dbus-send is not installed, so it is not tested"))
-    elif cfg.dbus:
-        results.append(("warn", f"D-Bus session bus is reachable, without a filter ({cfg.dbus})",
-                         "agy needs it to read its login from the keyring. Through the bus, a "
-                         "program can also ask the desktop to start programs outside the sandbox. "
-                         "Install xdg-dbus-proxy to filter it."))
     if cfg.agy:
-        probe(f"agy runs in sandbox ({cfg.agy})", '"$1" --version', cfg.agy)
-        label = "agy --help lists every flag that agy-mcp uses"
+        probe_(f"agy runs in sandbox ({cfg.agy})", '"$1" --version', cfg.agy)
+        label = "agy --help lists every flag and subcommand that agy-mcp uses"
         try:
-            _, out, err = run_sandboxed(cfg, [cfg.agy, "--help"], cwd, 30)
-            missing = [f for f in AGY_FLAGS if not re.search(re.escape(f) + r"(?![a-z-])", out + err)]
-            results.append(("warn", label, f"not listed: {', '.join(missing)}. An agy update may "
-                            "have renamed them. Run one `ask` to make sure that agy-mcp still works.")
-                           if missing else (True, label, ""))
+            rc, out, err = run_sandboxed(cfg, [cfg.agy, "--help"], cwd, 30)
+            text = ANSI_RE.sub("", out + err)
+            if rc != 0:
+                results.append(("warn", label, f"`agy --help` exited with code {rc}: {text.strip()[-200:]}"))
+            else:
+                missing = [f for f in AGY_FLAGS if not re.search(re.escape(f) + r"(?![a-z-])", text)]
+                missing += [c for c in AGY_SUBCOMMANDS if not re.search(rf"(?m)^\s+{c}\b", text)]
+                results.append(("warn", label, f"not listed: {', '.join(missing)}. An agy update may "
+                                "have renamed them. Run one `ask` to make sure that agy-mcp still works.")
+                               if missing else (True, label, ""))
         except AgyError as e:
             results.append(("warn", label, str(e)))
     else:
@@ -1090,7 +782,11 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--cwd")
     a = ap.parse_args(argv)
 
-    cfg = Config()
+    try:
+        cfg = Config()
+    except AgyError as e:  # a bad AGY_MCP_* setting: say which, for every command
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     if a.cmd == "serve":
         Server(cfg).serve()
         return 0

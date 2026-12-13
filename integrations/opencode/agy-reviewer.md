@@ -23,7 +23,8 @@ How to work:
   read; do not paste file contents into the prompt.
 - To ask a follow-up in the same agy conversation, pass the `conversation_id` from the
   previous answer.
-- If the request names a model, use it; if unsure which models exist, call `agy_agy_models`.
+- If the request names a model, pass it. Otherwise leave `model` out: the user's
+  default for each tool applies. If unsure which models exist, call `agy_agy_models`.
 - Calls are slow (often minutes). Make one well-formed call rather than many small ones.
 - For a large task, pass `background: true`, then call `agy_agy_job` with the job_id and
   `wait_seconds: 50` until the job is done.

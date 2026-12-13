@@ -1,6 +1,6 @@
 # How to use agy-mcp
 
-This guide explains agy-mcp in plain language. For the technical details, read [README.md](README.md).
+This guide explains agy-mcp in plain language. For setup and settings, read [README.md](README.md). For the technical details, read [docs/DESIGN.md](docs/DESIGN.md).
 
 ## What agy-mcp does
 
@@ -29,7 +29,7 @@ agy-mcp works only on Linux, because bwrap (the sandbox program) is a Linux prog
 
 Do these steps in order:
 
-1. Install `python3` (version 3.9 or later), `git`, `bwrap`, and `xdg-dbus-proxy`. On Debian or Ubuntu, run `sudo apt install bubblewrap xdg-dbus-proxy python3 git`. On Fedora, run `sudo dnf install bubblewrap xdg-dbus-proxy python3 git`. xdg-dbus-proxy is a filter. It lets agy read its login from the keyring, and it blocks the other desktop services.
+1. Install `python3` (version 3.11 or later), `git`, `bwrap`, and `xdg-dbus-proxy`. On Debian or Ubuntu, run `sudo apt install bubblewrap xdg-dbus-proxy python3 git`. On Fedora, run `sudo dnf install bubblewrap xdg-dbus-proxy python3 git`. xdg-dbus-proxy is a filter. It lets agy read its login from the keyring, and it blocks the other desktop services.
 2. Install agy with the installer from the Antigravity documentation.
 3. Run `agy` one time in a terminal and sign in. agy keeps the login in `~/.gemini`, and agy-mcp uses it from there.
 4. Get agy-mcp: `git clone https://github.com/holden093/agy-mcp.git`
@@ -54,7 +54,7 @@ Each agent that supports MCP can use agy-mcp. Give the agent these three facts:
 - The connection type: standard input and output. Most agents call this type "stdio" or "local".
 - The time limit for one tool call: 10 minutes or more, because agy can be slow.
 
-The installer does this for Claude Code, Codex, and OpenCode. For a different agent, [README.md](README.md) shows the manual setup. After you add the server, restart the agent. Then ask the agent "Which agy models can I use?". If the agent shows the model list, the connection works.
+The installer does this for Claude Code, Codex, and OpenCode. For a different agent, [docs/DESIGN.md](docs/DESIGN.md) shows the manual setup. After you add the server, restart the agent. Then ask the agent "Which agy models can I use?". If the agent shows the model list, the connection works.
 
 ## Everyday use
 

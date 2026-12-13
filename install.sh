@@ -3,7 +3,7 @@
 # All options go to install.py. Run `./install.sh --help` for the list.
 set -euo pipefail
 if ! command -v python3 >/dev/null 2>&1; then
-    echo "error: python3 is not installed. Install python3 (3.9 or later) and run this again." >&2
+    echo "error: python3 is not installed. Install python3 (3.11 or later) and run this again." >&2
     exit 1
 fi
 exec python3 "$(dirname "$(readlink -f "$0")")/install.py" "$@"

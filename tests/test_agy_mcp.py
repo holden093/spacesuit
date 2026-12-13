@@ -1,6 +1,7 @@
 """Tests for agy_mcp using a fake agy. Run: python3 -m unittest discover -s tests"""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,8 @@ class Base(unittest.TestCase):
             "AGY_MCP_LOG": str(t / "calls.jsonl"),
             "FAKE_AGY_STATE": str(self.state),
             "AGY_MCP_PASS_ENV": "FAKE_AGY_STATE,FAKE_AGY_SLEEP,FAKE_AGY_OUTSIDE,FAKE_AGY_STATUS,"
-                                "FAKE_AGY_EXIT,FAKE_AGY_HELP_FLAGS",
+                                "FAKE_AGY_EXIT,FAKE_AGY_HELP_FLAGS,FAKE_AGY_HELP_SUBCOMMANDS,"
+                                "FAKE_AGY_HELP_EXIT,FAKE_AGY_READ",
             "FAKE_AGY_OUTSIDE": str(ROOT / "README.md"),
             "AGY_TEST_SECRET": "s3cret",
         }
@@ -102,6 +104,62 @@ class SandboxTests(Base):
         self.assertIn("--json-schema", p.stdout)
         del self.env["FAKE_AGY_HELP_FLAGS"]
         self.assertIn("[ok  ] agy --help lists every flag", self.cli("check").stdout)
+        self.env["FAKE_AGY_HELP_SUBCOMMANDS"] = "models"
+        self.assertIn("not listed: usage", self.cli("check").stdout)
+        del self.env["FAKE_AGY_HELP_SUBCOMMANDS"]
+        self.env["FAKE_AGY_HELP_EXIT"] = "4"
+        self.assertIn("exited with code 4", self.cli("check").stdout)
+
+    def test_secret_files_in_the_project_are_hidden(self):
+        pr = self.project
+        (pr / ".env").write_text("API_KEY=s3cret\n")
+        (pr / ".env.example").write_text("API_KEY=\n")
+        (pr / "deploy/keys").mkdir(parents=True)
+        (pr / "deploy/keys/server.pem").write_text("PRIVATE\n")
+        (pr / "deploy/keys/server.pub").write_text("public\n")
+        (pr / "certs.key").mkdir()
+        (pr / "certs.key/inner.txt").write_text("PRIVATE\n")
+        (pr / "node_modules/x").mkdir(parents=True)
+        (pr / "link.env").symlink_to(pr / "deploy/keys/server.pem")
+        self.env["AGY_MCP_PROJECT_HIDE"] = ".env,*.pem,*.key,*.env"
+        self.env["FAKE_AGY_READ"] = (".env,.env.example,deploy/keys/server.pem,deploy/keys/server.pub,"
+                                     "certs.key,app.py")
+        p = self.cli("ask", "hello")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        files = json.loads(p.stdout.split("\n\n---")[0])["project_files"]
+        self.assertEqual(files[".env"], "")
+        self.assertEqual(files["deploy/keys/server.pem"], "")
+        self.assertEqual(files["certs.key"], [])
+        self.assertEqual(files[".env.example"], "API_KEY=\n")
+        self.assertEqual(files["deploy/keys/server.pub"], "public\n")
+        self.assertEqual(files["app.py"], "print('hi')\n")
+        self.assertEqual((pr / ".env").read_text(), "API_KEY=s3cret\n")  # untouched on disk
+
+    def test_find_project_hidden_limits(self):
+        sys.path.insert(0, str(ROOT))
+        import agy_sandbox
+        cfg = agy_sandbox.SandboxConfig()
+        deep = self.project
+        for n in range(agy_sandbox.PROJECT_MAX_DEPTH + 2):
+            deep = deep / f"d{n}"
+        deep.mkdir(parents=True)
+        (deep / ".env").write_text("x")
+        (self.project / ".env").write_text("x")
+        found, truncated = agy_sandbox.find_project_hidden(cfg, self.project)
+        self.assertEqual(found, [self.project / ".env"])
+        self.assertTrue(truncated)
+
+    def test_per_tool_default_models(self):
+        self.env["AGY_MCP_TOOL_MODELS"] = "agy_ask=model-for-ask, review=model-for-review"
+        report = lambda p: json.loads(p.stdout.split("\n\n---")[0])
+        self.assertEqual(report(self.cli("ask", "hi"))["model"], "model-for-ask")
+        self.assertEqual(report(self.cli("ask", "hi", "--model", "named"))["model"], "named")
+        p = self.cli("review", "app.py", "--no-structured")
+        self.assertEqual(report(p)["model"], "model-for-review")
+        self.env["AGY_MCP_TOOL_MODELS"] = "chat=x"
+        p = self.cli("ask", "hi")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("AGY_MCP_TOOL_MODELS", p.stderr)
 
     def test_agent_cannot_write_project_or_home(self):
         p = self.cli("ask", "hello", "--model", "fake-model-pro")
@@ -161,6 +219,59 @@ class SandboxTests(Base):
     def test_bad_diff_ref_rejected(self):
         p = self.cli("review", "--diff", "--output=/etc/passwd")
         self.assertNotEqual(p.returncode, 0)
+
+
+@unittest.skipUnless(all(shutil.which(t) for t in ("dbus-daemon", "dbus-send", "xdg-dbus-proxy")),
+                     "needs dbus-daemon, dbus-send and xdg-dbus-proxy")
+class DbusFilterTests(Base):
+    """The D-Bus filter with a private bus, so it also runs on headless CI machines."""
+
+    def setUp(self):
+        super().setUp()
+        self.runtime = Path(self.tmp.name) / "runtime"
+        self.runtime.mkdir(mode=0o700)
+        self.daemon = subprocess.Popen(
+            ["dbus-daemon", "--session", f"--address=unix:path={self.runtime / 'bus'}", "--nofork"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(50):
+            if (self.runtime / "bus").exists():
+                break
+            time.sleep(0.1)
+        self.saved = dict(os.environ)
+        os.environ.update(XDG_RUNTIME_DIR=str(self.runtime), AGY_MCP_DBUS="filter")
+        sys.path.insert(0, str(ROOT))
+        import agy_sandbox
+        self.sb = agy_sandbox
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.saved)
+        self.daemon.terminate()
+        self.daemon.wait(timeout=10)
+        super().tearDown()
+
+    def run_in_sandbox(self, *cmd):
+        cfg = self.sb.SandboxConfig()
+        self.assertEqual(cfg.dbus, self.runtime / "bus")
+        return self.sb.run_sandboxed(cfg, list(cmd), self.project, 30)
+
+    def test_filtered_bus_works_and_the_filter_stops_after_the_run(self):
+        rc, out, err = self.run_in_sandbox(
+            "dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.DBus",
+            "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("org.freedesktop.DBus", out)
+        rc, out, _ = self.run_in_sandbox("sh", "-c", 'echo "$DBUS_SESSION_BUS_ADDRESS"')
+        self.assertEqual(out.strip(), f"unix:path={self.runtime / 'bus'}")
+        time.sleep(0.5)
+        left = subprocess.run(["pgrep", "-f", f"xdg-dbus-proxy.*{self.runtime}"], capture_output=True)
+        self.assertNotEqual(left.returncode, 0, "the filter process is still running")
+
+    def test_filter_rules_name_only_the_keyring_calls(self):
+        rules = self.sb.dbus_rules("filter")
+        self.assertTrue(rules and all(r.startswith("--call=org.freedesktop.secrets=") for r in rules))
+        self.assertFalse(any("GetSecrets@" in r or ".Delete" in r or "Create" in r for r in rules))
+        self.assertEqual(self.sb.dbus_rules("keyring"), ["--talk=org.freedesktop.secrets"])
 
 
 class Client:
@@ -305,6 +416,14 @@ class McpTests(Base):
         c.tool("agy_job", {"job_id": first, "cancel": True})  # frees the slot
         time.sleep(2)
         self.assertNotIn("queued", self.last_prompt(), "agy started for a cancelled job")
+
+    def test_instructions_name_the_default_models(self):
+        self.env["AGY_MCP_TOOL_MODELS"] = "review=model-for-review"
+        c = self.start()
+        init = c.call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                     "clientInfo": {"name": "t", "version": "0"}})
+        self.assertIn("agy_review: model-for-review", init["result"]["instructions"])
+        self.assertIn("agy_ask: the agy default", init["result"]["instructions"])
 
     def test_unknown_job(self):
         c = self.start()

@@ -16,8 +16,11 @@ if args[:1] == ["--version"]:
 if args[:1] == ["--help"]:
     flags = os.environ.get("FAKE_AGY_HELP_FLAGS", "--print --mode --output-format --print-timeout "
                            "--settings --model --effort --conversation --json-schema")
-    print("Usage: agy [flags]\n" + "\n".join(f"  {x}" for x in flags.split()))
-    sys.exit(0)
+    subcommands = os.environ.get("FAKE_AGY_HELP_SUBCOMMANDS", "models usage")
+    print("\x1b[1mUsage:\x1b[0m agy [flags]\n\nCommands:\n"
+          + "\n".join(f"  {c}  does things" for c in subcommands.split())
+          + "\n\nFlags:\n" + "\n".join(f"  \x1b[36m{x}\x1b[0m" for x in flags.split()))
+    sys.exit(int(os.environ.get("FAKE_AGY_HELP_EXIT", "0")))
 if args[:1] == ["models"]:
     print("fake-model-pro\nfake-model-flash")
     sys.exit(0)
@@ -53,6 +56,9 @@ report = {
     "home_kept": keep_write(Path.home() / "agy-home-probe.txt"),
     "outside_visible": Path(os.environ.get("FAKE_AGY_OUTSIDE", "/nonexistent")).exists(),
     "secret_env": os.environ.get("AGY_TEST_SECRET"),
+    "project_files": {rel: (sorted(os.listdir(rel)) if Path(rel).is_dir() else
+                            Path(rel).read_text() if Path(rel).exists() else None)
+                      for rel in os.environ.get("FAKE_AGY_READ", "").split(",") if rel},
     "ssh_visible": (Path.home() / ".ssh").is_dir() and any((Path.home() / ".ssh").iterdir()),
     "settings": next((a.split("=", 1)[1] for a in args if a.startswith("--settings=")), None),
     "mode": args[args.index("--mode") + 1] if "--mode" in args else None,

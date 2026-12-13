@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"   # weekly: catches changes in Codex and in the runner image
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the installer tests read older releases from the git history
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the sandbox tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap xdg-dbus-proxy dbus
+      - name: Allow user namespaces for bwrap
+        # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run the tests
+        run: python -m unittest discover -s tests -v
+
+  codex:
+    # A real Codex reads the configuration that the installer writes.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Codex
+        run: npm install -g @openai/codex
+      - name: Install agy-mcp into Codex, next to an existing server
+        run: |
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME/.codex"
+          printf 'model = "gpt-5"\n\n[mcp_servers.other]\ncommand = "echo"\n' > "$HOME/.codex/config.toml"
+          python3 install.py --skip-check --agents codex
+          cat "$HOME/.codex/config.toml"
+      - name: Codex reads both servers
+        run: |
+          export HOME="$RUNNER_TEMP/home"
+          codex mcp list < /dev/null | tee list.txt
+          grep -q agy list.txt
+          grep -q other list.txt
+          codex mcp get agy < /dev/null | tee get.txt
+          grep -q agy_mcp.py get.txt
+      - name: A second install changes nothing
+        run: |
+          export HOME="$RUNNER_TEMP/home"
+          before=$(sha256sum "$HOME/.codex/config.toml")
+          python3 install.py --skip-check --agents codex
+          [ "$before" = "$(sha256sum "$HOME/.codex/config.toml")" ]
+
+  release:
+    # A tag vX.Y.Z must match VERSION in agy_mcp.py and have an entry in CHANGELOG.md.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          grep -q "^VERSION = \"$tag\"" agy_mcp.py
+          grep -q "^## $tag" CHANGELOG.md
