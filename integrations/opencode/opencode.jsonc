@@ -1,0 +1,26 @@
+// agy-mcp for OpenCode (V2 config format).
+// Merge into ~/.config/opencode/opencode.jsonc (all projects) or a project's opencode.jsonc.
+// Replace /ABS/PATH with the absolute path to this repository.
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "agy": {
+        "type": "local",
+        "command": ["python3", "/ABS/PATH/agy_mcp.py", "serve"],
+        // Expose agy_ask / agy_review / agy_models as plain tools (named agy_agy_ask, ...)
+        // instead of through Code Mode, so permission rules and the subagent see them directly.
+        "codemode": false,
+        // agy-mcp stops agy itself after AGY_MCP_TIMEOUT (600 s by default); this is a backstop.
+        "timeout": { "execution": 900000 }
+        // Optional agy-mcp settings, e.g. limit which models may be used:
+        // "environment": { "AGY_MCP_MODELS": "gemini-4-carbon-medium,claude-sonnet-5-5-medium" }
+      }
+    }
+  },
+  "permissions": [
+    // Only reach agy through agy-mcp's sandbox: no agent may run the agy CLI from the shell.
+    { "action": "shell", "resource": "agy *", "effect": "deny" },
+    { "action": "shell", "resource": "*/agy *", "effect": "deny" }
+  ]
+}
