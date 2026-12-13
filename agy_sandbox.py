@@ -366,7 +366,7 @@ def kill(proc: subprocess.Popen) -> None:
 # --------------------------------------------------------------------------- project folder
 
 def resolve_cwd(cfg: SandboxConfig, cwd: str | None) -> Path:
-    p = Path(os.path.expanduser(cwd)).resolve() if cwd else Path.cwd().resolve()
+    p = Path(os.path.realpath(os.path.expanduser(cwd) if cwd else os.getcwd()))
     if not p.is_dir():
         raise AgyError(f"cwd is not a directory: {p}")
     check_workspace(cfg, p)
@@ -436,8 +436,10 @@ def find_project_hidden(cfg: SandboxConfig, cwd: Path) -> tuple[list[Path], bool
                         truncated = True  # skip only this deep branch
                     else:
                         queue.append((path, depth + 1))
-            except OSError:
-                continue  # for example a symlink loop, or an entry that disappeared
+            except (OSError, RuntimeError):
+                # A symlink loop (RuntimeError on Python 3.11 and 3.12, OSError later), or an
+                # entry that disappeared.
+                continue
     return _outermost(found), truncated
 
 

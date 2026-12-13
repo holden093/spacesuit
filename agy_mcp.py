@@ -30,7 +30,9 @@ import time
 import uuid
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent)) if str(Path(__file__).resolve().parent) not in sys.path else None
+HERE = str(Path(__file__).resolve().parent)
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 from agy_sandbox import (  # noqa: E402  (the sandbox lives next to this file)
     AgyError, SandboxConfig, check_sandbox, check_workspace, find_project_hidden, kill, probe,
     resolve_cwd,
@@ -340,7 +342,7 @@ def agy_review(cfg: Config, cwd: Path, paths: list[str], diff_ref: str | None = 
                focus: str | None = None, structured: bool = True, **kw) -> dict:
     if not paths and not diff_ref:
         raise AgyError("give at least one of paths or diff_ref")
-    outside = [p for p in paths if not (cwd / p).resolve().is_relative_to(cwd)]
+    outside = [p for p in paths if not Path(os.path.realpath(cwd / p)).is_relative_to(cwd)]
     if outside:
         raise AgyError(f"these paths are outside the project {cwd}: {', '.join(outside)}")
     missing = [p for p in paths if not (cwd / p).exists()]
