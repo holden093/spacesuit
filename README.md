@@ -19,8 +19,6 @@ spacesuit works only on Linux. There are two ways to install it: with uv (recomm
 2. Install the Antigravity command-line tool (`agy`). The instructions are at https://antigravity.google/docs.
 3. Run `agy` one time in a terminal and sign in.
 
-The repository is private at the moment. For both ways, git must be able to read it, for example after `gh auth login`.
-
 If you use distrobox, do all of the steps in the same distrobox container. Then agy, spacesuit, and your agent use the same home folder and the same agy login.
 
 ### With uv
@@ -156,3 +154,7 @@ All settings are optional environment variables (named values that a program get
 ## Development
 
 Run the tests with `python3 -m unittest discover -s tests`. The code is in `src/spacesuit/`. The tests use a fake agy, so they need no account. [AGENTS.md](AGENTS.md) has the rules for changes, and [CHANGELOG.md](CHANGELOG.md) lists the releases.
+
+## License
+
+spacesuit uses the MIT license. Read [LICENSE](LICENSE).
