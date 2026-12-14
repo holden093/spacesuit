@@ -1,2 +1,0 @@
-[console_scripts]
-spacesuit-mcp = spacesuit.cli:main
