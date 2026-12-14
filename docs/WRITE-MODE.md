@@ -8,7 +8,7 @@ The calling agent (for example Claude Code) gives agy a task. agy changes the co
 
 ## The tool
 
-`agy_implement(task, base="HEAD", continue_from=None, model, effort, background)`
+`agy_implement(task, base="HEAD", continue_from=None, model, effort, cwd, background)`
 
 - `task`: what to build or fix, in words.
 - `base`: one commit. spacesuit resolves it once to a commit ID with `git rev-parse --verify --end-of-options <base>^{commit}`. It refuses a range or a value that starts with `-`. Uncommitted changes are not in the copy.
@@ -18,15 +18,15 @@ The calling agent (for example Claude Code) gives agy a task. agy changes the co
 ## Flow
 
 1. Validate the input. A work ID is 12 hex characters. The work folder stores `meta.json` with the project path, the base commit, and the agy conversation ID. `continue_from` must name a work folder of the same project. A lock file stops two calls on one work folder at the same time.
-2. Make `~/.cache/spacesuit/work/<id>/` with mode 0700. It holds `tree/` (the copy that agy sees) and `repo.git` (the scratch git repository). `repo.git` is outside `tree/`, and agy never sees it.
+2. Make `~/.cache/spacesuit/work/<id>/` with mode 0700 (only you can read and write it). It holds `tree/` (the copy that agy sees) and `repo.git` (the scratch git repository). `repo.git` is outside `tree/`, and agy never sees it.
 3. Copy the project. In a git sandbox (see below), `git ls-tree -r -z <commit>` lists the files and `git cat-file --batch` reads them. spacesuit writes them into `tree/` itself. This ignores `.gitattributes` (no `export-ignore`, no filters), works on every Python 3.11, and keeps the exact file contents, so `git apply --3way` works. spacesuit:
-   - accepts only plain files, executable files, and symlinks (modes 100644, 100755, and 120000);
+   - accepts only plain files, executable files, and symlinks (links to another path), with the modes 100644, 100755, and 120000;
    - refuses an absolute path, a `..` part, or a `.git` part;
    - skips files that match the secret patterns and the agy customization folders (`.agents` and the others);
    - stops at 50,000 files or 500 MB.
 4. Commit `tree/` as the baseline into `repo.git`, in the git sandbox, with `git add -f -A`.
 5. Run agy in the sandbox:
-   - The working folder is `tree/`, and it is writable. The real project is not mounted. If the real project is outside the home folders, a tmpfs covers it.
+   - The working folder is `tree/`, and it is writable. spacesuit does not mount the real project. If the real project is outside the home folders, a tmpfs (an empty folder in memory) covers it.
    - The mode is `--mode accept-edits`. agy changes files in the workspace without asking.
    - agy can run no commands. The `--settings` JSON has no allow rules for commands, and it has the deny rule `command(*)`. agy reads and searches with its own tools.
    - The prompt starts with a fixed note that does not start with `/`. The note says that agy works in a scratch copy, that it must not commit, and that it must end with a summary of the changes.
@@ -70,7 +70,7 @@ agy runs unchanged, in a supported mode (`accept-edits`), through its supported 
 1. `--mode accept-edits` with `--print` works: agy changed the files in the workspace and did not stop to wait.
 2. The deny rule `command(*)` works: agy reported "Permission denied ... Matches user-configured deny rule" for `python3 -m unittest`. A deny rule wins over an allow rule, so an allow rule in the settings of the user cannot undo it.
 3. A write to `/tmp/outside.txt` "succeeded" for agy, but it went to the private `/tmp` of the sandbox. The file did not exist on the computer after the run.
-4. agy's state folder `~/.gemini/antigravity-cli` is writable, because agy keeps its conversations there. A file that agy writes there with its write tool could change later runs. So the settings also deny `write_file` for each agy state folder. The test: agy's write of a file into `~/.gemini/antigravity-cli` was refused, and the edit in the scratch copy still worked. The read-only mode denies `write_file(*)`.
+4. agy's state folder `~/.gemini/antigravity-cli` is writable, because agy keeps its conversations there. A file that agy writes there with its write tool could change later runs. So the settings also deny `write_file` for each agy state folder. The test: the deny rule refused agy's write of a file into `~/.gemini/antigravity-cli`, and the edit in the scratch copy still worked. The read-only mode denies `write_file(*)`.
 
 The global hooks, plugins, and MCP servers of agy are in `~/.gemini/config/`. The sandbox shows that folder read-only.
 

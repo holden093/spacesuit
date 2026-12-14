@@ -11,7 +11,7 @@ The sandbox layer works without agy. These modules must never import a module of
 - `errors.py`: `AgyError`.
 - `sandbox.py`: `SandboxConfig`, `sandbox_argv()` (the bwrap mounts), and the runners.
 - `dbus.py`: the D-Bus filter (`DBUS_CALLS`).
-- `gitbox.py`: the git sandbox for the git commands of spacesuit (no network, no D-Bus, no user or system git config).
+- `gitbox.py`: the git sandbox for the git commands of `agy_implement` (no network, no D-Bus, no user or system git config). `diff_command()` in `review.py` still runs `git diff` in the agy sandbox. Moving it to the git sandbox is a to-do.
 - `project.py`: the project folder rules and the search for secret files.
 - `selfcheck.py`: `check_sandbox()`, the probes of `check`.
 - `work.py`: the scratch copy and the patch of `agy_implement`.
@@ -63,8 +63,8 @@ python3 agy_mcp.py check
 
 ## Documentation
 
-- Write `README.md`, `GUIDE.md`, and `docs/DESIGN.md` in Simple English: short sentences, active voice, no contractions, no em-dashes, and "can", "will", or "must" instead of "should", "may", or "might". Define each technical term at first use.
-- `README.md` is for users: install, update, use, safety, configuration. Put details in `docs/DESIGN.md`.
+- Write `README.md`, `docs/GUIDE.md`, `docs/DESIGN.md`, and `docs/WRITE-MODE.md` in Simple English: short sentences, active voice, no contractions, no em-dashes, and "can", "will", or "must" instead of "should", "may", or "might". Define each technical term at first use.
+- `README.md` is for users: install, update, use, safety, configuration. `docs/GUIDE.md` has only tips that the README does not cover: do not repeat README content there. Put details in `docs/DESIGN.md`.
 - A new setting needs a row in the table in `README.md` (everyday settings) or `docs/DESIGN.md` (sandbox paths).
 
 ## Release
@@ -73,4 +73,4 @@ python3 agy_mcp.py check
 2. Add a section `## X.Y.Z` with the changes to `CHANGELOG.md`.
 3. Commit, then add the tag `vX.Y.Z` and push it. CI makes sure that the tag, `VERSION`, and `CHANGELOG.md` agree.
 
-Users update with `uv tool upgrade spacesuit-mcp` and `spacesuit-mcp install`, or in a git checkout with `./install.sh --pull`.
+Users update with `uv tool upgrade spacesuit-mcp` and `spacesuit-mcp install`, or in a git checkout with `python3 agy_mcp.py install --pull`.

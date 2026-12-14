@@ -7,14 +7,15 @@ This document explains the parts of spacesuit in detail: the sandbox, the tools,
 | File | What it does |
 | --- | --- |
 | `src/spacesuit/` | The code, one role per module. `AGENTS.md` lists the modules. |
-| `sandbox.py`, `dbus.py`, `gitbox.py`, `project.py`, `selfcheck.py`, `work.py` | The sandbox layer: the bubblewrap (bwrap) sandbox, the D-Bus filter, the git sandbox, the secret files of the project, the self-check, and the scratch copy of the write mode. These modules know nothing about agy. |
+| `errors.py`, `sandbox.py`, `dbus.py`, `gitbox.py`, `project.py`, `selfcheck.py`, `work.py` | The sandbox layer: the error type, the bubblewrap (bwrap) sandbox, the D-Bus filter (D-Bus is the message system of the Linux desktop), the git sandbox, the secret files of the project, the self-check, and the scratch copy of the write mode. These modules know nothing about agy. |
 | `agy.py`, `config.py`, `review.py`, `implement.py`, `server.py`, `cli.py` | The agy layer: the agy command, the settings, the tools, the MCP server, and the terminal commands. |
 | `installer.py`, `config_files.py` | The installer for Claude Code, Codex, and OpenCode. |
-| `agy_mcp.py`, `install.py`, `install.sh` | Launchers at the root of the checkout. Agent configurations start `agy_mcp.py`. |
-| `integrations/` | The agy-reviewer subagents and the OpenCode configuration template. |
+| `agy_mcp.py`, `install.py`, `install.sh` | Launchers at the root of a git checkout. After a git install, agent configurations start `agy_mcp.py`. After a uv install, they start the `spacesuit-mcp` command. |
+| `src/spacesuit/integrations/` | The agy-reviewer subagents, the OpenCode configuration template, and `history.json` (the released versions of these files). |
+| `pyproject.toml` | The package `spacesuit-mcp` for `uv tool install`. |
 | `tests/` | The tests. `tests/fake_agy.py` acts as agy, so the tests need no account. |
 
-spacesuit has no Python dependencies. It needs `python3` (3.11 or later), `bwrap`, `xdg-dbus-proxy`, and `agy`.
+spacesuit has no Python dependencies. It needs `bwrap`, `xdg-dbus-proxy`, `git`, and `agy`. It also needs Python 3.11 or later: uv gets it, and a git install uses the `python3` of the system.
 
 ## How agy runs
 
@@ -42,7 +43,7 @@ Background jobs stay in the memory of the server process, and the server keeps t
 
 The sandbox is the real protection. Plan mode and the allow-list are extra layers. The sandbox does these things, in this order:
 
-1. All of the file system is read-only. `/tmp` and `/dev/shm` are private and empty. The sandbox has its own process, IPC, and host-name namespaces, so agy cannot see your other processes.
+1. All of the file system is read-only. `/tmp` and `/dev/shm` are private and empty. The sandbox has its own process, IPC (inter-process communication), and host-name namespaces. A namespace is a separate view of a system resource. Thus agy cannot see your other processes.
 2. Each home folder and media folder is an empty folder: `/home`, `/var/home`, `/root`, `/mnt`, `/media`, `/run/media`, and `/run/user`. A write there goes into memory and disappears when agy stops.
 3. These paths are visible again, read-only: the agy program, `~/.gemini` (the login and configuration of agy), and the project folder.
 4. agy can write only to its conversation, log, and cache folders: `~/.gemini/antigravity-cli`, `~/.gemini/antigravity-unified-session`, `~/.config/antigravity`, and `~/.cache/antigravity`.
@@ -53,7 +54,7 @@ The sandbox is the real protection. Plan mode and the allow-list are extra layer
 
 The network stays on, because agy needs it.
 
-agy gets only a short list of environment variables, for example `PATH`, `HOME`, and `LANG`. Every git command in the sandbox runs with `core.fsmonitor=false` and `core.hooksPath=/dev/null`. spacesuit runs its own `git diff` inside the sandbox, without external diff or textconv programs. Thus a hostile repository cannot start a program on your computer.
+agy gets only a short list of environment variables, for example `PATH`, `HOME`, and `LANG`. Every git command in the sandbox runs with `core.fsmonitor=false` and `core.hooksPath=/dev/null`. spacesuit runs its own `git diff` inside the sandbox, without external diff programs or textconv programs (programs that convert a file to text for a diff). Thus a hostile repository cannot start a program on your computer.
 
 spacesuit refuses a project folder that would make the sandbox weaker, for example `/`, your home folder, or a folder of agy.
 
@@ -65,7 +66,7 @@ If a secret file is in git, agy can still read the committed version with `git s
 
 ### The keyring
 
-agy keeps its login in the system keyring and reads it over D-Bus, the message system of the Linux desktop. Through D-Bus, a program can also ask the desktop to start programs outside the sandbox. For this reason, spacesuit puts a filter in front of D-Bus: `xdg-dbus-proxy`, the filter that Flatpak uses.
+agy keeps its login in the system keyring (the password store of your desktop) and reads it over D-Bus. Through D-Bus, a program can also ask the desktop to start programs outside the sandbox. For this reason, spacesuit puts a filter in front of D-Bus: `xdg-dbus-proxy`, the filter that Flatpak uses.
 
 With `AGY_MCP_DBUS=filter` (the default), only these calls to the keyring get through. They are the calls that agy 1.5.30 makes to read its login:
 
@@ -76,11 +77,11 @@ With `AGY_MCP_DBUS=filter` (the default), only these calls to the keyring get th
 
 All other calls are blocked, for example writes, deletes, `Service.GetSecrets`, and calls to other collections. The filter cannot see the arguments of a call. Thus agy can still read any item in the `login` collection. To keep a secret away from agy, put it in a different collection.
 
-To see the D-Bus calls of agy, set `AGY_MCP_DBUS_LOG` to a file path and run `python3 agy_mcp.py models`. If a new agy version needs more calls, `AGY_MCP_DBUS=keyring` gives agy all of the keyring, and the check shows a warning.
+To see the D-Bus calls of agy, set `AGY_MCP_DBUS_LOG` to a file path and run `spacesuit-mcp models` in a project folder (`python3 agy_mcp.py models` in a git checkout). If a new agy version needs more calls, `AGY_MCP_DBUS=keyring` gives agy all of the keyring, and the check shows a warning.
 
 ### The self-check
 
-`python3 agy_mcp.py check` tests the sandbox on your computer:
+`spacesuit-mcp check` tests the sandbox on your computer (`python3 agy_mcp.py check` in a git checkout). Run it in a project folder, not in your home folder. It tests these things:
 
 - A write to the project fails, and a write to the home folder does not get to the disk.
 - One real entry of each home folder is not visible.
@@ -89,7 +90,11 @@ To see the D-Bus calls of agy, set `AGY_MCP_DBUS_LOG` to a file path and run `py
 - Each protected agy file exists. A file that does not exist cannot be protected, so the check shows a warning.
 - Environment variables and other processes are not visible.
 - The D-Bus filter lets agy reach the keyring, and blocks systemd and other keyring calls.
+- The git sandbox sees no user or system git configuration.
+- agy runs in the sandbox (`agy --version`).
 - `agy --help` lists every flag and subcommand that spacesuit uses.
+
+A `skip` line means that agy or a test tool, for example `dbus-send`, is not installed.
 
 If a line shows `FAIL`, the command ends with exit code 1, and the installer stops.
 
@@ -99,10 +104,10 @@ If a line shows `FAIL`, the command ends with exit code 1, and the installer sto
 | --- | --- | --- |
 | `AGY_MCP_AGY` | `agy` on the PATH, or else `~/.local/bin/agy` | The path to agy. |
 | `AGY_MCP_BWRAP` | `bwrap` on the PATH | The path to bwrap. |
-| `AGY_MCP_HOME_ROOTS` | The home and media folders | Folders that agy sees as empty, separated by `:`. |
-| `AGY_MCP_EXPOSE` | Nothing | More paths that agy can read inside those folders, separated by `:`. |
+| `AGY_MCP_HOME_ROOTS` | The home and media folders | Folders that agy sees as empty. |
+| `AGY_MCP_EXPOSE` | Nothing | More paths that agy can read inside those folders. |
 | `AGY_MCP_STATE_READONLY` | `~/.gemini` | agy folders that agy can read but not change. |
-| `AGY_MCP_WRITABLE` | The agy state folders | Folders where agy can write. |
+| `AGY_MCP_WRITABLE` | `~/.gemini/antigravity-cli`, `~/.gemini/antigravity-unified-session`, `~/.config/antigravity`, `~/.cache/antigravity` | Folders where agy can write. |
 | `AGY_MCP_PROTECTED` | agy settings and code | Paths inside the writable folders that stay read-only. |
 | `AGY_MCP_HIDE` | Credential paths | Paths that agy cannot see. |
 | `AGY_MCP_PASS_ENV` | Nothing | More environment variables for agy, separated by `,`. |
@@ -111,7 +116,7 @@ If a line shows `FAIL`, the command ends with exit code 1, and the installer sto
 | `AGY_MCP_WORK` | `~/.cache/spacesuit/work` | The folder for the scratch copies of `agy_implement`. spacesuit keeps the latest 20. |
 | `AGY_MCP_WORKSPACE_AGENTS` | Not set | Set to `1` to let agy use the `.agents` folders of the project. Do this only for projects that you trust. |
 
-If agy fails because it writes to a new folder, add that folder to `AGY_MCP_WRITABLE`. If agy fails because it cannot read a file in your home folder, add that path to `AGY_MCP_EXPOSE`. agy cannot update itself inside the sandbox: run `agy update` yourself.
+The path variables above (from `AGY_MCP_HOME_ROOTS` to `AGY_MCP_HIDE`) take paths separated by `:`. A value replaces the default list, and it does not add to it. Thus `AGY_MCP_PROTECTED=/x` makes the settings and code of agy writable again, and `AGY_MCP_HIDE=/x` shows container sockets such as `/run/docker.sock` again. To add a path, write the default paths and the new path. If agy fails because it writes to a new folder, set `AGY_MCP_WRITABLE` to the four default folders and the new folder. If agy fails because it cannot read a file in your home folder, add that path to `AGY_MCP_EXPOSE`. agy cannot update itself inside the sandbox: run `agy update` yourself.
 
 ## The installer
 
@@ -129,7 +134,7 @@ The installer obeys these rules:
 
 - It keeps a record of a fingerprint (a SHA-256 hash) of each entry and file that it writes, in `~/.local/state/agy-mcp/installed.json`.
 - If an entry is the same as the new version, it does not change the entry.
-- If an entry is still the same as the installer wrote it, it replaces the entry with the new version. It also knows the files of older releases from the git history of this repository.
+- If an entry is still the same as the installer wrote it, it replaces the entry with the new version. It also knows the files of older releases from `src/spacesuit/integrations/history.json`, also in a uv install without git.
 - If you changed an entry, it does not change the entry, and it shows "was changed by you".
 - Before it changes a file, it saves a copy with the name `<file>.bak-agy-mcp-<time>`. A symlinked file stays a symlink. A new file is readable only by you.
 - If a file does not parse, or a rewrite would remove your comments, it does not change the file. It shows what to add by hand.
@@ -137,7 +142,7 @@ The installer obeys these rules:
 
 | Flag | Result |
 | --- | --- |
-| `--pull` | First gets the newest version with `git pull --ff-only`, then installs it. |
+| `--pull` | Only in a git checkout: first gets the newest version with `git pull --ff-only`, then installs it. After a uv install, run `uv tool upgrade spacesuit-mcp`, then `spacesuit-mcp install`. |
 | `--dry-run` | Shows the changes, and changes nothing. |
 | `--agents claude,codex,opencode` | Installs for these agents only. |
 | `--no-subagents` | Does not copy the subagents. |
@@ -146,24 +151,29 @@ The installer obeys these rules:
 
 ### Manual setup
 
-Use the absolute path to `agy_mcp.py`.
+The server command depends on the way of install. Use absolute paths, because an agent can start servers with a different PATH.
 
-Claude Code:
+- uv: `/ABS/PATH/spacesuit-mcp serve`. To get the path, run `command -v spacesuit-mcp`. It is usually `~/.local/bin/spacesuit-mcp`.
+- git: `python3 /ABS/PATH/agy_mcp.py serve`, with the path of the clone.
+
+Claude Code (uv):
 
 ```bash
-claude mcp add agy --scope user -- python3 /ABS/PATH/agy_mcp.py serve
+claude mcp add agy --scope user -- /ABS/PATH/spacesuit-mcp serve
 ```
 
-Codex, in `~/.codex/config.toml`:
+Codex (uv), in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.agy]
-command = "python3"
-args = ["/ABS/PATH/agy_mcp.py", "serve"]
+command = "/ABS/PATH/spacesuit-mcp"
+args = ["serve"]
 tool_timeout_sec = 900
 ```
 
-OpenCode: merge [integrations/opencode/opencode.jsonc](../integrations/opencode/opencode.jsonc) into `~/.config/opencode/opencode.jsonc`. In OpenCode, the tools have the names `agy_agy_ask`, `agy_agy_review`, `agy_agy_job`, and `agy_agy_models`.
+For git, use `python3 /ABS/PATH/agy_mcp.py serve` in Claude Code, and `command = "python3"` with `args = ["/ABS/PATH/agy_mcp.py", "serve"]` in Codex.
+
+OpenCode: merge [opencode.jsonc](../src/spacesuit/integrations/opencode/opencode.jsonc) into `~/.config/opencode/opencode.jsonc`, and put your server command in `command`. In OpenCode, the tools have the names `agy_agy_ask`, `agy_agy_review`, `agy_agy_implement`, `agy_agy_job`, and `agy_agy_models`.
 
 If Claude Code stops a call too early, set `MCP_TOOL_TIMEOUT=900000` (milliseconds).
 
