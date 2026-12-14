@@ -30,14 +30,17 @@ spacesuit works only on Linux, because bwrap (the sandbox program) is a Linux pr
 
 Do these steps in order:
 
-1. Install `python3` (version 3.11 or later), `git`, `bwrap`, and `xdg-dbus-proxy`. On Debian or Ubuntu, run `sudo apt install bubblewrap xdg-dbus-proxy python3 git`. On Fedora, run `sudo dnf install bubblewrap xdg-dbus-proxy python3 git`. xdg-dbus-proxy is a filter. It lets agy read its login from the keyring, and it blocks the other desktop services.
+1. Install three programs with the package manager of your system: `bwrap` (the sandbox program, in the `bubblewrap` package), `xdg-dbus-proxy`, and `git`. On Debian or Ubuntu, run `sudo apt install bubblewrap xdg-dbus-proxy git`. On Fedora, run `sudo dnf install bubblewrap xdg-dbus-proxy git`. xdg-dbus-proxy is a filter. It lets agy read its login from the keyring, and it blocks the other desktop services. These are system programs, so uv cannot install them for you.
 2. Install agy with the installer from the Antigravity documentation.
-3. Run `agy` one time in a terminal and sign in. agy keeps the login in `~/.gemini`, and spacesuit uses it from there.
-4. Get spacesuit: `git clone https://github.com/holden093/spacesuit.git`
-5. Run the installer: `./spacesuit/install.sh`
-6. Restart your coding agents.
+3. Run `agy` one time in a terminal and sign in. agy keeps its login in the keyring of your system, and spacesuit lets agy read it there.
+4. Install uv, a tool that installs Python programs: `curl -LsSf https://astral.sh/uv/install.sh | sh`. uv also gets a Python for spacesuit, so you do not install Python yourself.
+5. Install spacesuit: `uv tool install git+https://github.com/holden093/spacesuit`
+6. Connect spacesuit to your coding agents: `spacesuit-mcp install`
+7. Restart your coding agents.
 
-The installer first makes sure that the sandbox works. Then it connects spacesuit to Claude Code, Codex, and OpenCode, if they are on your computer. The installer only adds. It does not remove your other servers or rules, and it saves a backup of each file that it changes. To see the changes first, run `./spacesuit/install.sh --dry-run`.
+If you prefer git to uv, read the "With git" part of [README.md](README.md). That way needs Python 3.11 or later on your system.
+
+The installer first makes sure that the sandbox works. Then it connects spacesuit to Claude Code, Codex, and OpenCode, if they are on your computer. The installer only adds. It does not remove your other servers or rules, and it saves a backup of each file that it changes. To see the changes first, run `spacesuit-mcp install --dry-run`.
 
 If the line "bwrap starts" fails, the system blocks the sandbox. Some Linux distributions block user namespaces, and bwrap needs them. A user namespace is a Linux feature that lets a normal user make a closed area. In this condition, spacesuit does not start agy at all.
 
@@ -45,7 +48,7 @@ If you use distrobox, do all of these steps in the same distrobox container. The
 
 ## Update spacesuit
 
-To get a new release, run `./spacesuit/install.sh --pull`, then restart your coding agents. The installer gets the new version with git. Then it updates the parts that it installed before. If you changed a part, for example the subagent file, the installer does not change that part, and it tells you so.
+To get a new release, run `uv tool upgrade spacesuit-mcp`, then `spacesuit-mcp install`, then restart your coding agents. The installer updates the parts that it installed before. If you changed a part, for example the subagent file, the installer does not change that part, and it tells you so.
 
 ## Connect a different coding agent
 

@@ -6,18 +6,41 @@ If you are new to spacesuit, read [GUIDE.md](GUIDE.md) first. It explains spaces
 
 ## Install
 
-spacesuit works only on Linux. Do these steps in order:
+spacesuit works only on Linux. There are two ways to install it: with uv (recommended) or with git. Both ways need the programs in step 1, step 2, and step 3.
 
-1. Install `python3` (3.11 or later), `git`, `bwrap` (the sandbox program, in the `bubblewrap` package), and `xdg-dbus-proxy` (a filter for desktop messages).
-   - Debian or Ubuntu: `sudo apt install python3 git bubblewrap xdg-dbus-proxy`
-   - Fedora: `sudo dnf install python3 git bubblewrap xdg-dbus-proxy`
+1. Install these programs with the package manager of your system. uv cannot install them, because they are system programs, not Python packages.
+   - `bwrap`: the sandbox program, in the `bubblewrap` package.
+   - `xdg-dbus-proxy`: the filter for desktop messages.
+   - `git`: spacesuit uses it to read the changes in your project, and uv uses it to get spacesuit from GitHub.
+
+   Debian or Ubuntu: `sudo apt install bubblewrap xdg-dbus-proxy git`
+
+   Fedora: `sudo dnf install bubblewrap xdg-dbus-proxy git`
 2. Install the Antigravity command-line tool (`agy`). The instructions are at https://antigravity.google/docs.
 3. Run `agy` one time in a terminal and sign in.
-4. Get spacesuit and run its installer. Use one of these two ways:
-   - With uv (a tool that installs Python programs): `uv tool install git+https://github.com/holden093/spacesuit`, then `spacesuit-mcp install`.
-   - With git: clone spacesuit into a folder that you will keep, because your agents run spacesuit from this path. `git clone https://github.com/holden093/spacesuit.git`, then `./spacesuit/install.sh`.
-5. Restart your coding agents.
-6. Open your agent in a project folder and ask: "Which agy models can I use?". If the agent shows your models, spacesuit works.
+
+The repository is private at the moment. For both ways, git must be able to read it, for example after `gh auth login`.
+
+### With uv
+
+uv is a tool that installs Python programs. uv also gets a Python for spacesuit: if your computer has no Python 3.11 or later, uv downloads one. You do not install Python yourself.
+
+1. Install uv: `curl -LsSf https://astral.sh/uv/install.sh | sh`. Other ways are at https://docs.astral.sh/uv/.
+2. Install spacesuit: `uv tool install git+https://github.com/holden093/spacesuit`
+3. Add spacesuit to your coding agents: `spacesuit-mcp install`
+4. Restart your coding agents.
+
+### With git
+
+This way needs `python3` 3.11 or later from your system (`sudo apt install python3` or `sudo dnf install python3`). Your agents run spacesuit from the folder of the clone, so keep that folder.
+
+1. Get spacesuit: `git clone https://github.com/holden093/spacesuit.git`
+2. Add spacesuit to your coding agents: `python3 spacesuit/agy_mcp.py install`
+3. Restart your coding agents.
+
+### Test the connection
+
+Open your agent in a project folder and ask: "Which agy models can I use?". If the agent shows your models, spacesuit works.
 
 The installer first tests the sandbox on your computer. If a test fails, the installer stops and changes nothing. Then it adds spacesuit to Claude Code, Codex, and OpenCode, if they are on your computer. For Claude Code and OpenCode, it also adds:
 
@@ -77,7 +100,7 @@ spacesuit-mcp install
 With git:
 
 ```bash
-./spacesuit/install.sh --pull
+python3 spacesuit/agy_mcp.py install --pull
 ```
 
 The installer updates the parts that it installed before. If you changed a part yourself, the installer does not change that part, and it tells you so.
