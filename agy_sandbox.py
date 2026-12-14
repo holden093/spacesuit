@@ -42,6 +42,10 @@ DEFAULT_HIDDEN = [
 DEFAULT_PROJECT_HIDE = [".env", ".env.*", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks",
                         "*.keystore", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".netrc",
                         ".npmrc", ".pypirc", ".git-credentials", "credentials.json"]
+# Folders where agy finds workspace hooks, plugins and MCP servers. A hook runs a command
+# when agy starts, so an untrusted repository could run code in the sandbox through it.
+# Hidden unless AGY_MCP_WORKSPACE_AGENTS=1.
+AGENT_DIRS = [".agents", ".agent", "_agents", "_agent"]
 # ...except these, which are examples or public keys (AGY_MCP_PROJECT_KEEP).
 DEFAULT_PROJECT_KEEP = [".env.example", ".env.sample", ".env.template", ".env.dist", "*.pub"]
 # Folders that the search does not enter: large, generated, or git's own.
@@ -105,6 +109,8 @@ class SandboxConfig:
         if self.dbus and self.dbus_mode in ("filter", "keyring") and not self.dbus_proxy:
             self.dbus_mode = "open"  # no filter program: check() warns about it
         self.project_hide = _patterns("AGY_MCP_PROJECT_HIDE", DEFAULT_PROJECT_HIDE)
+        if os.environ.get("AGY_MCP_WORKSPACE_AGENTS") != "1":
+            self.project_hide += AGENT_DIRS
         self.project_keep = _patterns("AGY_MCP_PROJECT_KEEP", DEFAULT_PROJECT_KEEP)
         self.pass_env = [v.strip() for v in env("AGY_MCP_PASS_ENV", "").split(",") if v.strip()]
 
@@ -518,6 +524,9 @@ def check_sandbox(cfg: SandboxConfig, cwd: Path) -> list[tuple]:
                 (r / name).unlink()
         elif r.is_file():
             probe_(f"agy cannot change {r}", ': >> "$1"', str(r), want_ok=False)
+        elif any(w in r.parents for w in cfg.writable):
+            # A path that does not exist cannot be mounted read-only, so agy could create it.
+            results.append(("warn", f"{r} does not exist yet, so agy can create it", ""))
     for h in cfg.hidden:
         try:
             if h.is_dir() and any(h.iterdir()):

@@ -152,6 +152,35 @@ class SandboxTests(Base):
         self.env["FAKE_AGY_HELP_EXIT"] = "4"
         self.assertIn("exited with code 4", self.cli("check").stdout)
 
+    def test_workspace_agent_folders_are_hidden(self):
+        # agy runs the hooks in these folders, so an untrusted project could run code.
+        (self.project / ".agents").mkdir()
+        (self.project / ".agents/hooks.json").write_text('{"hooks": []}')
+        (self.project / "sub/_agent").mkdir(parents=True)
+        self.env["FAKE_AGY_READ"] = ".agents,sub/_agent,app.py"
+        p = self.cli("ask", "hello")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        files = json.loads(p.stdout.split("\n\n---")[0])["project_files"]
+        self.assertEqual(files[".agents"], [])
+        self.assertEqual(files["app.py"], "print('hi')\n")
+        self.env["AGY_MCP_WORKSPACE_AGENTS"] = "1"
+        p = self.cli("ask", "hello")
+        files = json.loads(p.stdout.split("\n\n---")[0])["project_files"]
+        self.assertEqual(files[".agents"], ["hooks.json"])
+
+    def test_no_allowed_command_can_start_a_program(self):
+        sys.path.insert(0, str(ROOT))
+        import agy_mcp
+        for c in agy_mcp.ALLOWED_COMMANDS:
+            for bad in agy_mcp.EXEC_CAPABLE:
+                self.assertFalse(c == bad or c.startswith(bad + " "), f"{c!r} can start a program")
+        self.assertNotIn("command(find)", agy_mcp.AGY_SETTINGS)
+
+    def test_check_warns_about_a_missing_protected_file(self):
+        self.env["AGY_MCP_PROTECTED"] = str(self.state / "settings.json")
+        p = self.cli("check")
+        self.assertIn(f"[warn] {self.state / 'settings.json'} does not exist yet", p.stdout)
+
     def test_secret_files_in_the_project_are_hidden(self):
         pr = self.project
         (pr / ".env").write_text("API_KEY=s3cret\n")

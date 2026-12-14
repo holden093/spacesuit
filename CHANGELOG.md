@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.1
+
+Security fixes, found by an agy review of the planned write mode.
+
+- `find`, `rg`, and `git grep` are no longer on the command allow-list. With `-exec`, `--pre`, or `-O`, each can start any program, with no pipe or `&&`. A prompt injection in a project could use them to run code in the sandbox. agy searches with its own tools.
+- The agy customization folders of the project (`.agents`, `.agent`, `_agents`, `_agent`) are hidden. agy runs the hooks in these folders, so an untrusted repository could run code in the sandbox. `AGY_MCP_WORKSPACE_AGENTS=1` shows them again.
+- The check warns when a protected agy file does not exist yet, because agy could then create it.
+- The README is shorter and easier to read for a new user.
+
 ## 0.6.0
 
 - The D-Bus filter allows only the keyring calls that agy makes to read its login. Writes, deletes, `Service.GetSecrets`, and other collections are blocked. `AGY_MCP_DBUS=keyring` gives the old, wider access.

@@ -20,7 +20,7 @@ For each call, agy-mcp starts `agy` in headless mode: one prompt, one answer, an
 
 - `--print=<prompt>` and `--output-format stream-json`: agy-mcp reads each step of agy as it occurs, and sends it on as a progress message.
 - `--mode plan`: agy plans and reads. In agy 1.5.30, plan mode is a slash command. For this reason, agy-mcp must never add `--disable-slash-commands`, because that flag turns plan mode off.
-- `--settings=<json>`: an allow-list of read-only commands for this run, for example `git diff`, `git log`, `ls`, `cat`, `grep`, `rg`, and `find`. In headless mode, agy cannot ask for approval. Thus agy refuses each other command, and then stops without an answer.
+- `--settings=<json>`: an allow-list of read-only commands for this run, for example `git diff`, `git log`, `ls`, `cat`, and `grep`. A command that can start another program is never on the list, for example `find` (with `-exec`), `rg` (with `--pre`), and `git grep` (with `-O`). agy has its own tools to search files. In headless mode, agy cannot ask for approval. Thus agy refuses each other command, and then stops without an answer.
 - `--json-schema=<schema>`: only for structured reviews. Each finding has a severity, a file, a line, the problem, the reason, and a fix.
 - `--model`, `--effort`, and `--conversation`, if the call sets them.
 
@@ -43,6 +43,7 @@ The sandbox is the real protection. Plan mode and the allow-list are extra layer
 5. Inside those folders, the files that agy loads at start stay read-only: `settings.json`, `builtin`, `bin`, and `updater`. Thus one run cannot change the next run, also not a run of agy outside the sandbox.
 6. Credential paths are hidden: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, container sockets, and others.
 7. Secret files in the project are hidden: `.env`, `.env.*`, `.envrc`, private keys, and similar files. `.env.example`, `*.pub`, and similar files stay visible. A hidden file shows as an empty file, and a hidden folder shows as an empty folder.
+8. The agy customization folders in the project are hidden: `.agents`, `.agent`, `_agents`, and `_agent`. agy loads hooks, plugins, and MCP servers from these folders, and a hook runs a command when agy starts. Without this step, an untrusted repository could run code in the sandbox. To let agy use these folders, set `AGY_MCP_WORKSPACE_AGENTS=1`.
 
 The network stays on, because agy needs it.
 
@@ -79,6 +80,7 @@ To see the D-Bus calls of agy, set `AGY_MCP_DBUS_LOG` to a file path and run `py
 - One real entry of each home folder is not visible.
 - agy can write to its state folders, and it cannot change its configuration.
 - Credential paths and secret files in the project are hidden.
+- Each protected agy file exists. A file that does not exist cannot be protected, so the check shows a warning.
 - Environment variables and other processes are not visible.
 - The D-Bus filter lets agy reach the keyring, and blocks systemd and other keyring calls.
 - `agy --help` lists every flag and subcommand that agy-mcp uses.
@@ -100,6 +102,7 @@ If a line shows `FAIL`, the command ends with exit code 1, and the installer sto
 | `AGY_MCP_PASS_ENV` | Nothing | More environment variables for agy, separated by `,`. |
 | `AGY_MCP_DBUS_PROXY` | `xdg-dbus-proxy` on the PATH | The path to the D-Bus filter. |
 | `AGY_MCP_DBUS_LOG` | Nothing | A file for a log of the D-Bus calls of agy. |
+| `AGY_MCP_WORKSPACE_AGENTS` | Not set | Set to `1` to let agy use the `.agents` folders of the project. Do this only for projects that you trust. |
 
 If agy fails because it writes to a new folder, add that folder to `AGY_MCP_WRITABLE`. If agy fails because it cannot read a file in your home folder, add that path to `AGY_MCP_EXPOSE`. agy cannot update itself inside the sandbox: run `agy update` yourself.
 

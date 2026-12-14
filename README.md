@@ -73,6 +73,7 @@ In the sandbox:
 - agy can read the project, but it cannot change it.
 - agy cannot see your home folder, your SSH keys, the files of other agents, or your other projects.
 - agy cannot see secret files in the project, for example `.env` files and private keys.
+- agy cannot use hooks or plugins from the project, so an untrusted project cannot run code through agy.
 - agy gets no tokens from your environment.
 - agy can read the items in the `login` collection of your keyring (the password store of your desktop). agy needs this to read its own login. agy cannot change or delete keyring items, and it cannot read other collections.
 

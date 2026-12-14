@@ -39,7 +39,7 @@ from agy_sandbox import (  # noqa: E402  (the sandbox lives next to this file)
     run_sandboxed, run_streaming,
 )
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 MAX_JOBS = 20       # background jobs kept in memory
 MAX_JOB_WAIT = 50   # seconds agy_job may block, to stay under client timeouts
 MAX_PROMPT_BYTES = 120_000  # one argv string may not exceed 128 KiB on Linux
@@ -47,12 +47,16 @@ EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"]
 REF_RE = re.compile(r"^[A-Za-z0-9._/~^@{}-]+(\.\.\.?[A-Za-z0-9._/~^@{}-]+)?$")
 ID_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
 # Commands agy may run without asking. Headless agy cannot ask, so anything else is refused.
-# The sandbox blocks writes regardless; this list just keeps agy from wandering.
+# A rule matches a command by its first words, so no command here may be able to start
+# another program: `find -exec`, `rg --pre` and `git grep -O` can, so they are not here.
+# agy has its own tools to search files.
 ALLOWED_COMMANDS = [
-    "git diff", "git log", "git show", "git status", "git blame", "git grep", "git ls-files",
-    "git rev-parse", "git branch", "ls", "cat", "head", "tail", "wc", "grep", "rg", "find",
+    "git diff", "git log", "git show", "git status", "git blame", "git ls-files",
+    "git rev-parse", "git branch", "ls", "cat", "head", "tail", "wc", "grep",
     "tree", "file", "stat",
 ]
+# Never on the list: each can run a program that its arguments name.
+EXEC_CAPABLE = ["find", "rg", "git grep", "xargs", "env", "sh", "bash", "awk", "sed", "python3"]
 AGY_SETTINGS = json.dumps({"permissions": {"allow": [f"command({c})" for c in ALLOWED_COMMANDS]}})
 
 READ_ONLY_NOTE = (
