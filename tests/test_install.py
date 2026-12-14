@@ -177,8 +177,8 @@ class InstallTests(unittest.TestCase):
         self.path(".claude.json").write_text(json.dumps(claude))
         codex_old = '[mcp_servers.agy]\ncommand = "python3"\nargs = ["/old/place/agy_mcp.py", "serve"]\ntool_timeout_sec = 900\n'
         self.path(".codex/config.toml").write_text('model = "gpt"\n\n' + codex_old + '\n[mcp_servers.other]\ncommand = "x"\n')
-        sys.path.insert(0, str(ROOT))
-        import install
+        sys.path.insert(0, str(ROOT / "src"))
+        from agy_mcp import installer as install
         rec_file = self.path(".local/state/agy-mcp/installed.json")
         rec = json.loads(rec_file.read_text())
         rec["entries"]["claude.server"] = install.digest({"type": "stdio", "command": "python3", "args": old[1:]})

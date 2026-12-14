@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0
+
+- New tool `agy_implement` (write mode): agy changes a scratch copy of the project, and agy-mcp returns the change as a patch. The calling agent reviews the patch and applies it with `git apply --3way`. The real project never changes. agy runs in `--mode accept-edits` and can run no commands, so code that agy writes never runs during the call. `continue_from` asks agy for fixes in the same copy. See `docs/WRITE-MODE.md`. The design was reviewed by an agy model before the build.
+- The scratch copy holds only committed files, without secret files and agy customization folders. agy never sees a git folder. The patch is refused if agy makes a git folder, an agy customization folder, or a new secret file, and it gets warnings for symlinks, new executable files, binary files, and changes to agent, CI, or build configuration.
+- Every git command of the write mode runs in a git sandbox: no network, no D-Bus, no agy state, and no user or system git configuration. The check tests it.
+- agy cannot use its file-write tool in read-only mode, and in write mode it cannot write into its own state folders. A file written there could change later agy runs.
+- The code moved to `src/agy_mcp/`, one role per module. `agy_mcp.py`, `install.py`, and `install.sh` stay at the root as launchers, so installed agent configurations and `--pull` from older releases keep working.
+
 ## 0.6.1
 
 Security fixes, found by an agy review of the planned write mode.

@@ -38,6 +38,7 @@ Ask your agent in normal words, and include the word "agy". For example:
 - "Have agy review my uncommitted changes."
 - "Ask agy (model gemini-4-neon-high) for a plan to split `server.py` into modules."
 - "Have agy review the whole project in the background."
+- "Have agy implement input validation in `api.py`. Then review its patch and apply it if it is good."
 
 The agent then uses one of these tools:
 
@@ -45,6 +46,7 @@ The agent then uses one of these tools:
 | --- | --- |
 | `agy_ask` | Answers a question about planning, design, or research. agy reads the project files itself. |
 | `agy_review` | Reviews files, a git diff (a list of code changes), or both. For the diff, give `WORKING` for uncommitted changes, or a git name such as `main` or `main...HEAD`. agy sorts the findings by severity, and sends them as text and as data. |
+| `agy_implement` | agy changes a scratch copy of the project, and your agent gets the change as a patch (a file that lists the changed lines). Your agent reviews the patch, and applies it only if it is good. The project itself does not change. |
 | `agy_job` | Shows the progress or the answer of a background job, or stops the job. |
 | `agy_models` | Lists your models, your remaining quota (the use that your Antigravity plan permits), and the default model of each tool. |
 
@@ -54,6 +56,7 @@ You can also use agy-mcp in a terminal. Run these commands in a project folder, 
 
 - `python3 /path/to/agy-mcp/agy_mcp.py ask "question"`
 - `python3 /path/to/agy-mcp/agy_mcp.py review FILE --diff WORKING`
+- `python3 /path/to/agy-mcp/agy_mcp.py implement "task"`
 - `python3 /path/to/agy-mcp/agy_mcp.py models`
 
 ## Update
@@ -71,6 +74,7 @@ The installer gets the new version with git. Then it updates the parts that it i
 In the sandbox:
 
 - agy can read the project, but it cannot change it.
+- With `agy_implement`, agy changes only a scratch copy, and it cannot run commands. Code that agy writes never runs during the call. Your agent applies the patch only after a review.
 - agy cannot see your home folder, your SSH keys, the files of other agents, or your other projects.
 - agy cannot see secret files in the project, for example `.env` files and private keys.
 - agy cannot use hooks or plugins from the project, so an untrusted project cannot run code through agy.

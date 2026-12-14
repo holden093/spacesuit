@@ -6,9 +6,11 @@ This document explains the parts of agy-mcp in detail: the sandbox, the tools, t
 
 | File | What it does |
 | --- | --- |
-| `agy_mcp.py` | The MCP server and the terminal commands. It builds the agy command, reads the output of agy, and runs background jobs. |
-| `agy_sandbox.py` | The bubblewrap (bwrap) sandbox and its self-check. It knows nothing about agy: `agy_mcp.Config` extends `SandboxConfig`. |
-| `install.py`, `install.sh` | The installer for Claude Code, Codex, and OpenCode. |
+| `src/agy_mcp/` | The code, one role per module. `AGENTS.md` lists the modules. |
+| `sandbox.py`, `dbus.py`, `gitbox.py`, `project.py`, `selfcheck.py`, `work.py` | The sandbox layer: the bubblewrap (bwrap) sandbox, the D-Bus filter, the git sandbox, the secret files of the project, the self-check, and the scratch copy of the write mode. These modules know nothing about agy. |
+| `agy.py`, `config.py`, `review.py`, `implement.py`, `server.py`, `cli.py` | The agy layer: the agy command, the settings, the tools, the MCP server, and the terminal commands. |
+| `installer.py`, `config_files.py` | The installer for Claude Code, Codex, and OpenCode. |
+| `agy_mcp.py`, `install.py`, `install.sh` | Launchers at the root of the checkout. Agent configurations start `agy_mcp.py`. |
 | `integrations/` | The agy-reviewer subagents and the OpenCode configuration template. |
 | `tests/` | The tests. `tests/fake_agy.py` acts as agy, so the tests need no account. |
 
@@ -19,8 +21,8 @@ agy-mcp has no Python dependencies. It needs `python3` (3.11 or later), `bwrap`,
 For each call, agy-mcp starts `agy` in headless mode: one prompt, one answer, and no interactive screen. The command has these flags:
 
 - `--print=<prompt>` and `--output-format stream-json`: agy-mcp reads each step of agy as it occurs, and sends it on as a progress message.
-- `--mode plan`: agy plans and reads. In agy 1.5.30, plan mode is a slash command. For this reason, agy-mcp must never add `--disable-slash-commands`, because that flag turns plan mode off.
-- `--settings=<json>`: an allow-list of read-only commands for this run, for example `git diff`, `git log`, `ls`, `cat`, and `grep`. A command that can start another program is never on the list, for example `find` (with `-exec`), `rg` (with `--pre`), and `git grep` (with `-O`). agy has its own tools to search files. In headless mode, agy cannot ask for approval. Thus agy refuses each other command, and then stops without an answer.
+- `--mode plan`: agy plans and reads. (`agy_implement` uses `--mode accept-edits` instead.) In agy 1.5.30, plan mode is a slash command. For this reason, agy-mcp must never add `--disable-slash-commands`, because that flag turns plan mode off.
+- `--settings=<json>`: a deny rule for agy's file-write tool, and an allow-list of read-only commands for this run, for example `git diff`, `git log`, `ls`, `cat`, and `grep`. A command that can start another program is never on the list, for example `find` (with `-exec`), `rg` (with `--pre`), and `git grep` (with `-O`). agy has its own tools to search files. In headless mode, agy cannot ask for approval. Thus agy refuses each other command, and then stops without an answer.
 - `--json-schema=<schema>`: only for structured reviews. Each finding has a severity, a file, a line, the problem, the reason, and a fix.
 - `--model`, `--effort`, and `--conversation`, if the call sets them.
 
@@ -31,6 +33,10 @@ A run fails if agy reports a status other than `SUCCESS`, if agy exits with an e
 The model of a call is the first of these: the model that the call names, the default of the tool in `AGY_MCP_TOOL_MODELS`, `AGY_MCP_DEFAULT_MODEL`, the first model in `AGY_MCP_MODELS`, or the default of agy.
 
 Background jobs stay in the memory of the server process, and the server keeps the latest 20. If you cancel a job while it waits for a free slot, agy never starts.
+
+## The write mode
+
+`agy_implement` lets agy change a scratch copy of the project in `~/.cache/agy-mcp/work/`. agy runs in `--mode accept-edits`, with a deny rule for every command. agy-mcp returns the change as a patch, and the calling agent decides to apply it. [WRITE-MODE.md](WRITE-MODE.md) explains the design and its protections.
 
 ## The sandbox
 
@@ -102,6 +108,7 @@ If a line shows `FAIL`, the command ends with exit code 1, and the installer sto
 | `AGY_MCP_PASS_ENV` | Nothing | More environment variables for agy, separated by `,`. |
 | `AGY_MCP_DBUS_PROXY` | `xdg-dbus-proxy` on the PATH | The path to the D-Bus filter. |
 | `AGY_MCP_DBUS_LOG` | Nothing | A file for a log of the D-Bus calls of agy. |
+| `AGY_MCP_WORK` | `~/.cache/agy-mcp/work` | The folder for the scratch copies of `agy_implement`. agy-mcp keeps the latest 20. |
 | `AGY_MCP_WORKSPACE_AGENTS` | Not set | Set to `1` to let agy use the `.agents` folders of the project. Do this only for projects that you trust. |
 
 If agy fails because it writes to a new folder, add that folder to `AGY_MCP_WRITABLE`. If agy fails because it cannot read a file in your home folder, add that path to `AGY_MCP_EXPOSE`. agy cannot update itself inside the sandbox: run `agy update` yourself.

@@ -7,11 +7,14 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "agy_mcp.py"
 FAKE = Path(__file__).resolve().parent / "fake_agy.py"
+sys.path.insert(0, str(ROOT / "src"))  # before the checkout root, which has the agy_mcp.py launcher
+from agy_mcp import agy, dbus, project, sandbox, work  # noqa: E402
 
 
 class Base(unittest.TestCase):
@@ -33,7 +36,7 @@ class Base(unittest.TestCase):
             "AGY_MCP_DBUS": "off",
             "AGY_MCP_PASS_ENV": "FAKE_AGY_STATE,FAKE_AGY_SLEEP,FAKE_AGY_OUTSIDE,FAKE_AGY_STATUS,"
                                 "FAKE_AGY_EXIT,FAKE_AGY_HELP_FLAGS,FAKE_AGY_HELP_SUBCOMMANDS,"
-                                "FAKE_AGY_HELP_EXIT,FAKE_AGY_READ,FAKE_AGY_DENY",
+                                "FAKE_AGY_HELP_EXIT,FAKE_AGY_READ,FAKE_AGY_DENY,FAKE_AGY_EDIT",
             "FAKE_AGY_OUTSIDE": str(ROOT / "README.md"),
             "AGY_TEST_SECRET": "s3cret",
         }
@@ -47,6 +50,112 @@ class Base(unittest.TestCase):
     def cli(self, *args):
         return subprocess.run([sys.executable, str(SCRIPT), *args, "--cwd", str(self.project)],
                               env=self.env, capture_output=True, text=True, timeout=60)
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                           "init.defaultBranch=main", *args], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout
+
+
+class ImplementTests(Base):
+    def setUp(self):
+        super().setUp()
+        pr = self.project
+        (pr / ".env").write_text("API_KEY=s3cret\n")
+        (pr / ".agents").mkdir()
+        (pr / ".agents/hooks.json").write_text('{"hooks": []}')
+        (pr / "run.sh").write_text("echo hi\n")
+        (pr / "run.sh").chmod(0o755)
+        (pr / "link.py").symlink_to("app.py")
+        (pr / "sub").mkdir()
+        (pr / "sub/x.txt").write_text("x\n")
+        git(pr, "init", "-q")
+        git(pr, "add", "-A")
+        git(pr, "commit", "-q", "-m", "init")
+        self.env["AGY_MCP_WORK"] = str(Path(self.tmp.name) / "work")
+
+    def implement(self, *args, edit=None):
+        self.env["FAKE_AGY_EDIT"] = json.dumps(edit or {})
+        return self.cli("implement", *args)
+
+    @staticmethod
+    def report(p):
+        return json.loads(p.stdout.split("\n\nWork ID:")[0])
+
+    @staticmethod
+    def work_id(p):
+        return p.stdout.split("Work ID: ", 1)[1][:12]
+
+    def test_agy_changes_a_copy_and_the_patch_applies(self):
+        self.env["FAKE_AGY_READ"] = ".env,.agents,app.py,run.sh,link.py"
+        p = self.implement("change app.py", edit={"app.py": "print('changed')\n", "new.py": "x = 1\n",
+                                                  "sub/x.txt": None})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        r = self.report(p)
+        self.assertEqual(r["mode"], "accept-edits")
+        deny = json.loads(r["settings"])["permissions"]["deny"]
+        self.assertEqual(deny[0], "command(*)")
+        self.assertIn(f"write_file({self.state})", deny)
+        self.assertIsNone(r["project_files"][".env"])      # never copied
+        self.assertIsNone(r["project_files"][".agents"])   # never copied
+        self.assertEqual(r["project_files"]["link.py"], "print('hi')\n")
+        self.assertTrue(r["prompt_head"].endswith("change app.py"))
+        for f in ("M app.py", "A new.py", "D sub/x.txt"):
+            self.assertIn(f, p.stdout)
+        self.assertNotIn(".env", p.stdout.split("Changed files:")[1])
+        self.assertEqual((self.project / "app.py").read_text(), "print('hi')\n")  # unchanged
+        patch = p.stdout.split("git apply --3way ", 1)[1].split("\n", 1)[0]
+        git(self.project, "apply", "--3way", patch)
+        self.assertEqual((self.project / "app.py").read_text(), "print('changed')\n")
+        self.assertEqual((self.project / "new.py").read_text(), "x = 1\n")
+        self.assertFalse((self.project / "sub/x.txt").exists())
+        self.assertEqual((self.project / ".env").read_text(), "API_KEY=s3cret\n")  # untouched
+
+    def test_risky_changes_are_refused(self):
+        for edit in ({".agents/hooks.json": "{}"}, {"sub/.git/config": "[core]\n"},
+                     {".env.local": "KEY=1\n"}):
+            p = self.implement("do it", edit=edit)
+            self.assertEqual(p.returncode, 1, f"{edit}: {p.stdout}")
+            self.assertIn("REFUSED", p.stdout)
+            self.assertNotIn("git apply", p.stdout)
+
+    def test_sensitive_changes_get_a_warning(self):
+        p = self.implement("do it", edit={"Makefile": "all:\n", ".github/workflows/ci.yml": "on: push\n"})
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("Makefile: configuration that tools run or obey", p.stdout)
+        self.assertIn(".github/workflows/ci.yml: configuration", p.stdout)
+
+    def test_continue_from_keeps_the_copy_and_the_conversation(self):
+        first = self.implement("step one", edit={"a.txt": "a\n"})
+        wid = self.work_id(first)
+        second = self.implement("step two", "--continue", wid, edit={"b.txt": "b\n"})
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(self.report(second)["conversation"], "conv-123")
+        self.assertIn("A a.txt", second.stdout)
+        self.assertIn("A b.txt", second.stdout)
+        self.assertEqual(self.work_id(second), wid)
+
+    def test_bad_input_is_refused(self):
+        for args, words in [(["--base=-x"], "not one git commit"),
+                            (["--base", "main..HEAD"], "not one git commit"),
+                            (["--base", "nosuchbranch"], "is not a commit"),
+                            (["--continue", "../../etc"], "12 hex characters"),
+                            (["--continue", "0123456789ab"], "does not exist")]:
+            p = self.implement("x", *args)
+            self.assertEqual(p.returncode, 2, f"{args}: {p.stdout}")
+            self.assertIn(words, p.stderr)
+
+    def test_a_folder_that_is_not_a_repository_is_refused(self):
+        shutil.rmtree(self.project / ".git")
+        p = self.implement("x")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("is not the top folder of a git repository", p.stderr)
+
+    def test_paths_that_leave_the_tree_are_not_copied(self):
+        for bad in ("/etc/passwd", "../x", "a/../../x", "a/.git/config", "a/.GIT/x", "", "a//b"):
+            self.assertFalse(work.safe_rel(bad), bad)
+        self.assertTrue(work.safe_rel("src/app.py"))
 
 
 class SandboxTests(Base):
@@ -168,13 +277,31 @@ class SandboxTests(Base):
         files = json.loads(p.stdout.split("\n\n---")[0])["project_files"]
         self.assertEqual(files[".agents"], ["hooks.json"])
 
+    def test_the_sandbox_layer_never_imports_agy_code(self):
+        # The sandbox, project, git and scratch-copy modules must work without agy.
+        agy_layer = {"agy", "config", "review", "implement", "server", "cli", "installer"}
+        for name in ("errors", "project", "sandbox", "dbus", "gitbox", "selfcheck", "work"):
+            text = (ROOT / "src/agy_mcp" / f"{name}.py").read_text()
+            for line in text.splitlines():
+                if line.startswith("from ."):
+                    self.assertNotIn(line.split()[1].lstrip("."), agy_layer, f"{name}.py: {line}")
+
+    def test_git_sandbox_has_no_network_and_no_user_config(self):
+        from agy_mcp import gitbox
+        argv = gitbox.git_argv(sandbox.SandboxConfig(), self.project, ["status"])
+        self.assertIn("--unshare-net", argv)
+        env = gitbox.git_env()
+        self.assertEqual((env["GIT_CONFIG_NOSYSTEM"], env["GIT_CONFIG_GLOBAL"]), ("1", "/dev/null"))
+        self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", env)
+        p = self.cli("check")
+        self.assertIn("[ok  ] git sandbox: no user or system git configuration", p.stdout)
+
     def test_no_allowed_command_can_start_a_program(self):
-        sys.path.insert(0, str(ROOT))
-        import agy_mcp
-        for c in agy_mcp.ALLOWED_COMMANDS:
-            for bad in agy_mcp.EXEC_CAPABLE:
+        for c in agy.ALLOWED_COMMANDS:
+            for bad in agy.EXEC_CAPABLE:
                 self.assertFalse(c == bad or c.startswith(bad + " "), f"{c!r} can start a program")
-        self.assertNotIn("command(find)", agy_mcp.AGY_SETTINGS)
+        self.assertNotIn("command(find)", agy.AGY_SETTINGS)
+        self.assertEqual(json.loads(agy.AGY_SETTINGS)["permissions"]["deny"], ["write_file(*)"])
 
     def test_check_warns_about_a_missing_protected_file(self):
         self.env["AGY_MCP_PROTECTED"] = str(self.state / "settings.json")
@@ -207,11 +334,9 @@ class SandboxTests(Base):
         self.assertEqual((pr / ".env").read_text(), "API_KEY=s3cret\n")  # untouched on disk
 
     def test_find_project_hidden_skips_only_the_deep_branch(self):
-        sys.path.insert(0, str(ROOT))
-        import agy_sandbox
-        cfg = agy_sandbox.SandboxConfig()
+        cfg = sandbox.SandboxConfig()
         deep = self.project / "a"
-        for n in range(agy_sandbox.PROJECT_MAX_DEPTH + 1):
+        for n in range(project.PROJECT_MAX_DEPTH + 1):
             deep = deep / f"d{n}"
         deep.mkdir(parents=True)
         (self.project / "z").mkdir()
@@ -223,22 +348,20 @@ class SandboxTests(Base):
         # The last folder that is searched: its subfolder d4 is too deep, and x.key sorts after it.
         last = self.project / "a/d0/d1/d2/d3"
         (last / "x.key").write_text("x")
-        found, truncated = agy_sandbox.find_project_hidden(cfg, self.project)
+        found, truncated = project.find_project_hidden(cfg, self.project)
         self.assertTrue(truncated)
         self.assertEqual(sorted(found), sorted([self.project / "secrets.key", self.project / "z/.env",
                                                 last / "x.key"]))
 
     def test_find_project_hidden_limits(self):
-        sys.path.insert(0, str(ROOT))
-        import agy_sandbox
-        cfg = agy_sandbox.SandboxConfig()
+        cfg = sandbox.SandboxConfig()
         deep = self.project
-        for n in range(agy_sandbox.PROJECT_MAX_DEPTH + 2):
+        for n in range(project.PROJECT_MAX_DEPTH + 2):
             deep = deep / f"d{n}"
         deep.mkdir(parents=True)
         (deep / ".env").write_text("x")
         (self.project / ".env").write_text("x")
-        found, truncated = agy_sandbox.find_project_hidden(cfg, self.project)
+        found, truncated = project.find_project_hidden(cfg, self.project)
         self.assertEqual(found, [self.project / ".env"])
         self.assertTrue(truncated)
 
@@ -332,9 +455,7 @@ class DbusFilterTests(Base):
             time.sleep(0.1)
         self.saved = dict(os.environ)
         os.environ.update(XDG_RUNTIME_DIR=str(self.runtime), AGY_MCP_DBUS="filter")
-        sys.path.insert(0, str(ROOT))
-        import agy_sandbox
-        self.sb = agy_sandbox
+        self.sb = SimpleNamespace(SandboxConfig=sandbox.SandboxConfig, run_sandboxed=sandbox.run_sandboxed, dbus_rules=dbus.dbus_rules)
 
     def tearDown(self):
         os.environ.clear()
@@ -436,10 +557,25 @@ class McpTests(Base):
         g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
         (self.project / "app.py").write_text("print('changed')\n")
 
+    def test_implement_through_mcp(self):
+        self.git_change()
+        self.env["AGY_MCP_WORK"] = str(Path(self.tmp.name) / "work")
+        self.env["FAKE_AGY_EDIT"] = json.dumps({"new.py": "x = 1\n"})
+        c = self.start()
+        r = c.tool("agy_implement", {"task": "add new.py"})
+        self.assertFalse(r["isError"], r["content"][0]["text"])
+        sc = r["structuredContent"]
+        self.assertEqual(sc["files"], ["A new.py"])
+        self.assertEqual(sc["refused"], [])
+        self.assertIn("+x = 1", Path(sc["patch_file"]).read_text())
+        self.assertFalse((self.project / "new.py").exists())
+        again = c.tool("agy_implement", {"task": "more", "continue_from": sc["work_id"]})
+        self.assertEqual(again["structuredContent"]["work_id"], sc["work_id"])
+
     def test_protocol_roundtrip(self):
         c = self.start()
         names = [t["name"] for t in c.call("tools/list")["result"]["tools"]]
-        self.assertEqual(names, ["agy_ask", "agy_review", "agy_job", "agy_models"])
+        self.assertEqual(names, ["agy_ask", "agy_review", "agy_implement", "agy_job", "agy_models"])
         ask = c.tool("agy_ask", {"prompt": "plan it"})
         self.assertFalse(ask["isError"])
         self.assertIn("blocked", ask["content"][0]["text"])

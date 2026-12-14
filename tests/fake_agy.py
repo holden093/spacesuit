@@ -64,7 +64,19 @@ report = {
     "mode": args[args.index("--mode") + 1] if "--mode" in args else None,
     "model": next((a.split("=", 1)[1] for a in args if a.startswith("--model=")), None),
     "prompt_head": prompt[-200:],
+    "conversation": next((a.split("=", 1)[1] for a in args if a.startswith("--conversation=")), None),
 }
+# Write mode: FAKE_AGY_EDIT is a JSON object {path: content}; null deletes the file.
+for rel, content in json.loads(os.environ.get("FAKE_AGY_EDIT") or "{}").items():
+    target = Path.cwd() / rel
+    try:
+        if content is None:
+            target.unlink()
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+    except OSError as e:
+        report.setdefault("edit_errors", []).append(f"{rel}: {e.strerror}")
 schema = next((a.split("=", 1)[1] for a in args if a.startswith("--json-schema=")), None)
 fmt = args[args.index("--output-format") + 1] if "--output-format" in args else "text"
 

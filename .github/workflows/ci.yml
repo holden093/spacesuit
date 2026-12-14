@@ -53,7 +53,7 @@ jobs:
           export HOME="$RUNNER_TEMP/home"
           mkdir -p "$HOME/.codex"
           printf 'model = "gpt-5"\n\n[mcp_servers.other]\ncommand = "echo"\n' > "$HOME/.codex/config.toml"
-          python3 install.py --skip-check --agents codex
+          ./install.sh --skip-check --agents codex
           cat "$HOME/.codex/config.toml"
       - name: Codex reads both servers
         run: |
@@ -67,11 +67,11 @@ jobs:
         run: |
           export HOME="$RUNNER_TEMP/home"
           before=$(sha256sum "$HOME/.codex/config.toml")
-          python3 install.py --skip-check --agents codex
+          ./install.sh --skip-check --agents codex
           [ "$before" = "$(sha256sum "$HOME/.codex/config.toml")" ]
 
   release:
-    # A tag vX.Y.Z must match VERSION in agy_mcp.py and have an entry in CHANGELOG.md.
+    # A tag vX.Y.Z must match VERSION in src/agy_mcp/__init__.py and have an entry in CHANGELOG.md.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -79,5 +79,5 @@ jobs:
       - name: Check the version
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          grep -Fqx "VERSION = \"$tag\"" agy_mcp.py
+          grep -Fqx "VERSION = \"$tag\"" src/agy_mcp/__init__.py
           grep -Fqx "## $tag" CHANGELOG.md

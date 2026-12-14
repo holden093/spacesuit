@@ -1,6 +1,6 @@
 # Design: agy_implement (write mode)
 
-Status: proposal, revised after a review by gemini-4-neon-high. Not built.
+Status: built in 0.7.0, after a review of this design by gemini-4-neon-high. The code is in `src/agy_mcp/work.py`, `gitbox.py`, and `implement.py`.
 
 ## Goal
 
@@ -65,12 +65,14 @@ The first version leaves the tests to the calling agent: it applies the patch, r
 
 agy runs unchanged, in a supported mode (`accept-edits`), through its supported headless interface, and it runs its own agent loop. Section 6 of the terms permits this. Section 4 makes you responsible for what an agent does. That is why agy-mcp never applies the patch itself.
 
-## Test with the real agy before the build
+## Tests with the real agy (agy 1.5.30)
 
-1. `--mode accept-edits` with `--print`: agy changes a file in the workspace, and it does not stop to wait.
-2. The deny rule `command(*)`: agy refuses each command, and agy-mcp shows the refusal.
-3. `--settings`: does it replace the `permissions` of `~/.gemini/antigravity-cli/settings.json`, or does it add to them? If it adds to them, an allow rule of the user could let agy run a command. Then agy-mcp must cover that file with a file that holds `{}` during the run.
-4. Does agy write outside the workspace (other than its state folders)? The sandbox blocks it, and the run must not fail.
+1. `--mode accept-edits` with `--print` works: agy changed the files in the workspace and did not stop to wait.
+2. The deny rule `command(*)` works: agy reported "Permission denied ... Matches user-configured deny rule" for `python3 -m unittest`. A deny rule wins over an allow rule, so an allow rule in the settings of the user cannot undo it.
+3. A write to `/tmp/outside.txt` "succeeded" for agy, but it went to the private `/tmp` of the sandbox. The file did not exist on the computer after the run.
+4. agy's state folder `~/.gemini/antigravity-cli` is writable, because agy keeps its conversations there. A file that agy writes there with its write tool could change later runs. So the settings also deny `write_file` for each agy state folder. The test: agy's write of a file into `~/.gemini/antigravity-cli` was refused, and the edit in the scratch copy still worked. The read-only mode denies `write_file(*)`.
+
+The global hooks, plugins, and MCP servers of agy are in `~/.gemini/config/`. The sandbox shows that folder read-only.
 
 ## Also found by the review, for the read-only mode
 

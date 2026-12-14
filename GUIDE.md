@@ -12,12 +12,13 @@ MCP (Model Context Protocol) is the standard plug that coding agents use to conn
 
 ## What you can ask
 
-You talk to your agent in normal words and include the word "agy". The agent then picks one of four tools. You do not call these tools yourself.
+You talk to your agent in normal words and include the word "agy". The agent then picks one of five tools. You do not call these tools yourself.
 
 | Example request | Tool that the agent uses | What the tool does |
 | --- | --- | --- |
 | "Ask agy for a structure for the cache layer." | `agy_ask` | Answers questions, makes plans, and does research. |
 | "Have agy review my uncommitted changes." | `agy_review` | Finds bugs in files or in a git diff, and sorts them from critical to low. |
+| "Have agy implement input validation in `api.py`." | `agy_implement` | agy changes a copy of your project. Your agent gets the changes as a patch, checks them, and applies them only if they are good. |
 | "Have agy review the whole project in the background." | `agy_job` | Shows the progress and the answer of a long task that runs in the background. |
 | "Which agy models can I use, and how much quota remains?" | `agy_models` | Shows the model list and the remaining quota. |
 
