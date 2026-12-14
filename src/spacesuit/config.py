@@ -1,4 +1,4 @@
-"""The settings of agy-mcp (AGY_MCP_* variables) and the choice of the model."""
+"""The settings of spacesuit (AGY_MCP_* variables) and the choice of the model."""
 from __future__ import annotations
 
 import os

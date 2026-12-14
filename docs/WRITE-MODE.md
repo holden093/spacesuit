@@ -1,25 +1,25 @@
 # Design: agy_implement (write mode)
 
-Status: built in 0.7.0, after a review of this design by gemini-4-neon-high. The code is in `src/agy_mcp/work.py`, `gitbox.py`, and `implement.py`.
+Status: built in 0.7.0, after a review of this design by gemini-4-neon-high. The code is in `src/spacesuit/work.py`, `gitbox.py`, and `implement.py`.
 
 ## Goal
 
-The calling agent (for example Claude Code) gives agy a task. agy changes the code in a scratch copy of the project. agy-mcp returns the change as a patch. The calling agent reviews the patch and decides to apply it, to ask agy for fixes, or to throw it away. agy-mcp never changes the real project.
+The calling agent (for example Claude Code) gives agy a task. agy changes the code in a scratch copy of the project. spacesuit returns the change as a patch. The calling agent reviews the patch and decides to apply it, to ask agy for fixes, or to throw it away. spacesuit never changes the real project.
 
 ## The tool
 
 `agy_implement(task, base="HEAD", continue_from=None, model, effort, background)`
 
 - `task`: what to build or fix, in words.
-- `base`: one commit. agy-mcp resolves it once to a commit ID with `git rev-parse --verify --end-of-options <base>^{commit}`. It refuses a range or a value that starts with `-`. Uncommitted changes are not in the copy.
+- `base`: one commit. spacesuit resolves it once to a commit ID with `git rev-parse --verify --end-of-options <base>^{commit}`. It refuses a range or a value that starts with `-`. Uncommitted changes are not in the copy.
 - `continue_from`: the work ID of an earlier call. agy continues in the same scratch copy and the same agy conversation. The calling agent uses it to ask for fixes after its review.
 - The result: the work ID, the summary of agy, a list of the changed files with warnings (see step 7), and the patch. A patch over 100 KB is only a file path, with a warning to read the whole file before `git apply`.
 
 ## Flow
 
 1. Validate the input. A work ID is 12 hex characters. The work folder stores `meta.json` with the project path, the base commit, and the agy conversation ID. `continue_from` must name a work folder of the same project. A lock file stops two calls on one work folder at the same time.
-2. Make `~/.cache/agy-mcp/work/<id>/` with mode 0700. It holds `tree/` (the copy that agy sees) and `repo.git` (the scratch git repository). `repo.git` is outside `tree/`, and agy never sees it.
-3. Copy the project. In a git sandbox (see below), `git ls-tree -r -z <commit>` lists the files and `git cat-file --batch` reads them. agy-mcp writes them into `tree/` itself. This ignores `.gitattributes` (no `export-ignore`, no filters), works on every Python 3.11, and keeps the exact file contents, so `git apply --3way` works. agy-mcp:
+2. Make `~/.cache/spacesuit/work/<id>/` with mode 0700. It holds `tree/` (the copy that agy sees) and `repo.git` (the scratch git repository). `repo.git` is outside `tree/`, and agy never sees it.
+3. Copy the project. In a git sandbox (see below), `git ls-tree -r -z <commit>` lists the files and `git cat-file --batch` reads them. spacesuit writes them into `tree/` itself. This ignores `.gitattributes` (no `export-ignore`, no filters), works on every Python 3.11, and keeps the exact file contents, so `git apply --3way` works. spacesuit:
    - accepts only plain files, executable files, and symlinks (modes 100644, 100755, and 120000);
    - refuses an absolute path, a `..` part, or a `.git` part;
    - skips files that match the secret patterns and the agy customization folders (`.agents` and the others);
@@ -59,11 +59,11 @@ The first version leaves the tests to the calling agent: it applies the patch, r
 - agy never sees a git directory, so it cannot change git settings or hooks.
 - Every git step runs without network, D-Bus, or user and system git config.
 - Nothing reaches the real project until the calling agent, or you, run `git apply`. Step 7 points the review at the risky parts of a patch.
-- agy-mcp never adds `--dangerously-skip-permissions`.
+- spacesuit never adds `--dangerously-skip-permissions`.
 
 ## The Antigravity terms
 
-agy runs unchanged, in a supported mode (`accept-edits`), through its supported headless interface, and it runs its own agent loop. Section 6 of the terms permits this. Section 4 makes you responsible for what an agent does. That is why agy-mcp never applies the patch itself.
+agy runs unchanged, in a supported mode (`accept-edits`), through its supported headless interface, and it runs its own agent loop. Section 6 of the terms permits this. Section 4 makes you responsible for what an agent does. That is why spacesuit never applies the patch itself.
 
 ## Tests with the real agy (agy 1.5.30)
 
@@ -83,5 +83,5 @@ The global hooks, plugins, and MCP servers of agy are in `~/.gemini/config/`. Th
 ## Not in the first version
 
 - Uncommitted changes in the scratch copy.
-- Test commands that agy-mcp runs.
+- Test commands that spacesuit runs.
 - Applying the patch automatically.

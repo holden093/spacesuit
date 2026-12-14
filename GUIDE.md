@@ -1,14 +1,14 @@
-# How to use agy-mcp
+# How to use spacesuit
 
-This guide explains agy-mcp in plain language. For setup and settings, read [README.md](README.md). For the technical details, read [docs/DESIGN.md](docs/DESIGN.md).
+This guide explains spacesuit in plain language. For setup and settings, read [README.md](README.md). For the technical details, read [docs/DESIGN.md](docs/DESIGN.md).
 
-## What agy-mcp does
+## What spacesuit does
 
-Your coding agent, for example Claude Code or OpenCode, can ask a second AI for an opinion. agy-mcp connects your agent to Antigravity (agy), the coding agent from Google. agy uses your Antigravity subscription. Your other agent does not need a second subscription for this.
+Your coding agent, for example Claude Code or OpenCode, can ask a second AI for an opinion. spacesuit connects your agent to Antigravity (agy), the coding agent from Google. agy uses your Antigravity subscription. Your other agent does not need a second subscription for this.
 
 Think of agy as an advisor behind a glass wall. The advisor can see the files of your project and can give advice. The advisor cannot touch the files, and cannot see your other folders, for example your SSH keys or your other projects. The glass wall is a sandbox: a closed area where a program can read files but cannot change them. We tested the wall: we told agy to change files, and each attempt failed.
 
-MCP (Model Context Protocol) is the standard plug that coding agents use to connect to extra tools. agy-mcp is an MCP server, which is a program that gives tools to an agent through this plug.
+MCP (Model Context Protocol) is the standard plug that coding agents use to connect to extra tools. spacesuit is an MCP server, which is a program that gives tools to an agent through this plug.
 
 ## What you can ask
 
@@ -24,34 +24,34 @@ You talk to your agent in normal words and include the word "agy". The agent the
 
 The quota is the amount of use that your Antigravity plan permits.
 
-## Set up agy-mcp
+## Set up spacesuit
 
-agy-mcp works only on Linux, because bwrap (the sandbox program) is a Linux program. agy-mcp does not work on macOS or Windows.
+spacesuit works only on Linux, because bwrap (the sandbox program) is a Linux program. spacesuit does not work on macOS or Windows.
 
 Do these steps in order:
 
 1. Install `python3` (version 3.11 or later), `git`, `bwrap`, and `xdg-dbus-proxy`. On Debian or Ubuntu, run `sudo apt install bubblewrap xdg-dbus-proxy python3 git`. On Fedora, run `sudo dnf install bubblewrap xdg-dbus-proxy python3 git`. xdg-dbus-proxy is a filter. It lets agy read its login from the keyring, and it blocks the other desktop services.
 2. Install agy with the installer from the Antigravity documentation.
-3. Run `agy` one time in a terminal and sign in. agy keeps the login in `~/.gemini`, and agy-mcp uses it from there.
-4. Get agy-mcp: `git clone https://github.com/holden093/agy-mcp.git`
-5. Run the installer: `./agy-mcp/install.sh`
+3. Run `agy` one time in a terminal and sign in. agy keeps the login in `~/.gemini`, and spacesuit uses it from there.
+4. Get spacesuit: `git clone https://github.com/holden093/spacesuit.git`
+5. Run the installer: `./spacesuit/install.sh`
 6. Restart your coding agents.
 
-The installer first makes sure that the sandbox works. Then it connects agy-mcp to Claude Code, Codex, and OpenCode, if they are on your computer. The installer only adds. It does not remove your other servers or rules, and it saves a backup of each file that it changes. To see the changes first, run `./agy-mcp/install.sh --dry-run`.
+The installer first makes sure that the sandbox works. Then it connects spacesuit to Claude Code, Codex, and OpenCode, if they are on your computer. The installer only adds. It does not remove your other servers or rules, and it saves a backup of each file that it changes. To see the changes first, run `./spacesuit/install.sh --dry-run`.
 
-If the line "bwrap starts" fails, the system blocks the sandbox. Some Linux distributions block user namespaces, and bwrap needs them. A user namespace is a Linux feature that lets a normal user make a closed area. In this condition, agy-mcp does not start agy at all.
+If the line "bwrap starts" fails, the system blocks the sandbox. Some Linux distributions block user namespaces, and bwrap needs them. A user namespace is a Linux feature that lets a normal user make a closed area. In this condition, spacesuit does not start agy at all.
 
-If you use distrobox, do all of these steps in the same distrobox container. Then agy, agy-mcp, and your agent use the same home folder and the same agy login.
+If you use distrobox, do all of these steps in the same distrobox container. Then agy, spacesuit, and your agent use the same home folder and the same agy login.
 
-## Update agy-mcp
+## Update spacesuit
 
-To get a new release, run `./agy-mcp/install.sh --pull`, then restart your coding agents. The installer gets the new version with git. Then it updates the parts that it installed before. If you changed a part, for example the subagent file, the installer does not change that part, and it tells you so.
+To get a new release, run `./spacesuit/install.sh --pull`, then restart your coding agents. The installer gets the new version with git. Then it updates the parts that it installed before. If you changed a part, for example the subagent file, the installer does not change that part, and it tells you so.
 
 ## Connect a different coding agent
 
-Each agent that supports MCP can use agy-mcp. Give the agent these three facts:
+Each agent that supports MCP can use spacesuit. Give the agent these three facts:
 
-- The command: `python3 /path/to/agy-mcp/agy_mcp.py serve`
+- The command: `python3 /path/to/spacesuit/agy_mcp.py serve`
 - The connection type: standard input and output. Most agents call this type "stdio" or "local".
 - The time limit for one tool call: 10 minutes or more, because agy can be slow.
 
@@ -90,8 +90,8 @@ In OpenCode, put the agy model name in your request. Do not set the model option
 
 - Speed: one question takes from 10 seconds to some minutes.
 - Cost: each question uses your Antigravity quota.
-- Terms: agy-mcp uses the official `agy` program in a way that the Antigravity terms permit. It never reads your login. Do not share your agy login with other people.
-- Changes: agy-mcp blocks all writes by agy. If agy suggests a change, your main agent or you must make the change.
+- Terms: spacesuit uses the official `agy` program in a way that the Antigravity terms permit. It never reads your login. Do not share your agy login with other people.
+- Changes: spacesuit blocks all writes by agy. If agy suggests a change, your main agent or you must make the change.
 
 ## Problems and solutions
 
@@ -100,9 +100,9 @@ In OpenCode, put the agy model name in your request. Do not set the model option
 | The message "agy not found" | Run `agy` one time in a terminal. Make sure that `~/.local/bin/agy` exists. |
 | The message "authentication required" | Run `agy` in a terminal and sign in again. |
 | The message "agy returned no answer", with a notice about a permission | agy tried a command that is not on the read-only allow-list. Ask again in different words, or add the command to `ALLOWED_COMMANDS` in `agy_mcp.py`. |
-| The message "Use a project folder" | Start your agent in a project folder, not in your home folder. agy-mcp refuses folders that would make the sandbox weaker. |
+| The message "Use a project folder" | Start your agent in a project folder, not in your home folder. spacesuit refuses folders that would make the sandbox weaker. |
 | The check shows `warn` for D-Bus | Install `xdg-dbus-proxy`. Without it, agy can talk to all of the desktop services. |
-| agy asks you to sign in, but only through agy-mcp | Run `python3 agy_mcp.py check` and make sure that the D-Bus lines show `ok`. |
-| You are not sure that the sandbox still works after an agy update | Run `python3 agy_mcp.py check` in the agy-mcp folder. Make sure that each line shows `ok`. |
+| agy asks you to sign in, but only through spacesuit | Run `python3 agy_mcp.py check` and make sure that the D-Bus lines show `ok`. |
+| You are not sure that the sandbox still works after an agy update | Run `python3 agy_mcp.py check` in the spacesuit folder. Make sure that each line shows `ok`. |
 
-agy-mcp writes one log line for each call to `~/.local/state/agy-mcp/calls.jsonl`. The log does not contain the text of your prompts.
+spacesuit writes one log line for each call to `~/.local/state/agy-mcp/calls.jsonl`. The log does not contain the text of your prompts.

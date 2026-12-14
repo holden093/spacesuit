@@ -1,4 +1,4 @@
-"""agy_implement: agy changes a scratch copy, and agy-mcp returns a patch.
+"""agy_implement: agy changes a scratch copy, and spacesuit returns a patch.
 See docs/WRITE-MODE.md."""
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def format_implement(r: dict) -> str:
         text += f"\n\nagy error: {r['error']}"
     text += f"\n\nWork ID: {r['work_id']}. Pass it as continue_from to ask agy for changes."
     if r["refused"]:
-        text += ("\n\nREFUSED. Do not apply this patch. agy made changes that agy-mcp does not "
+        text += ("\n\nREFUSED. Do not apply this patch. agy made changes that spacesuit does not "
                  "accept:\n" + "\n".join(f"- {x}" for x in r["refused"]))
     elif not r["files"]:
         text += "\n\nagy changed no files."

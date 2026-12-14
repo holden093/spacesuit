@@ -151,7 +151,7 @@ def empty_file() -> str:
         except OSError:
             usable = False  # removed, for example by a /tmp cleaner
         if not usable:
-            fd, path = tempfile.mkstemp(prefix="agy-mcp-empty-")
+            fd, path = tempfile.mkstemp(prefix="spacesuit-empty-")
             os.close(fd)
             os.chmod(path, 0o400)
             atexit.register(lambda: os.path.exists(path) and os.unlink(path))

@@ -13,8 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "agy_mcp.py"
 FAKE = Path(__file__).resolve().parent / "fake_agy.py"
-sys.path.insert(0, str(ROOT / "src"))  # before the checkout root, which has the agy_mcp.py launcher
-from agy_mcp import agy, dbus, project, sandbox, work  # noqa: E402
+sys.path.insert(0, str(ROOT / "src"))  # the package; the checkout root has only launchers
+from spacesuit import agy, dbus, project, sandbox, work  # noqa: E402
 
 
 class Base(unittest.TestCase):
@@ -281,13 +281,13 @@ class SandboxTests(Base):
         # The sandbox, project, git and scratch-copy modules must work without agy.
         agy_layer = {"agy", "config", "review", "implement", "server", "cli", "installer"}
         for name in ("errors", "project", "sandbox", "dbus", "gitbox", "selfcheck", "work"):
-            text = (ROOT / "src/agy_mcp" / f"{name}.py").read_text()
+            text = (ROOT / "src/spacesuit" / f"{name}.py").read_text()
             for line in text.splitlines():
                 if line.startswith("from ."):
                     self.assertNotIn(line.split()[1].lstrip("."), agy_layer, f"{name}.py: {line}")
 
     def test_git_sandbox_has_no_network_and_no_user_config(self):
-        from agy_mcp import gitbox
+        from spacesuit import gitbox
         argv = gitbox.git_argv(sandbox.SandboxConfig(), self.project, ["status"])
         self.assertIn("--unshare-net", argv)
         env = gitbox.git_env()

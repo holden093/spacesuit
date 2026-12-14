@@ -52,7 +52,7 @@ def dbus_filter(cfg: SandboxConfig):
     if cfg.dbus_mode not in ("filter", "keyring"):
         yield cfg.dbus
         return
-    tmp = Path(tempfile.mkdtemp(prefix="agy-mcp-bus-"))
+    tmp = Path(tempfile.mkdtemp(prefix="spacesuit-bus-"))
     ready_r = ready_w = -1
     proxy = None
     try:

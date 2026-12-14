@@ -1,0 +1,28 @@
+# spacesuit has no runtime dependencies. setuptools is needed only to build the package.
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spacesuit-mcp"
+dynamic = ["version"]
+description = "An MCP server that lets coding agents use Antigravity (agy) in a bwrap sandbox: reviews, plans, and patches from a scratch copy."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+classifiers = ["Operating System :: POSIX :: Linux", "Programming Language :: Python :: 3"]
+
+[project.urls]
+Source = "https://github.com/holden093/spacesuit"
+
+[project.scripts]
+spacesuit-mcp = "spacesuit.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "spacesuit.VERSION" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+spacesuit = ["integrations/*/*.md", "integrations/*/*.jsonc", "integrations/history.json"]

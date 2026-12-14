@@ -1,4 +1,4 @@
-"""Add agy-mcp to the coding agents on this computer, or update what it added before:
+"""Add spacesuit to the coding agents on this computer, or update what it added before:
 Claude Code, Codex and OpenCode.
 
 The installer never removes your servers, rules or files:
@@ -30,15 +30,26 @@ from pathlib import Path
 from . import VERSION
 from .config_files import load_json, strip_jsonc, toml_ok
 
-# The root of the git checkout. Agent configurations start agy_mcp.py there.
-ROOT = Path(__file__).resolve().parents[2]
-JSON_ROOT = json.dumps(str(ROOT))[1:-1]  # the path, escaped for a JSON string
-SERVER = ROOT / "agy_mcp.py"
+PKG = Path(__file__).resolve().parent
+INTEGRATIONS = PKG / "integrations"
+# A git checkout has the launcher agy_mcp.py two levels above the package. Agent
+# configurations start it there. A package install (uv tool install, pipx) has none: then
+# agents start the spacesuit-mcp command of the package.
+CHECKOUT = PKG.parents[1] if (PKG.parents[1] / "agy_mcp.py").is_file() else None
+SERVER = CHECKOUT / "agy_mcp.py" if CHECKOUT else None
+
+
+def server_command() -> list[str]:
+    if SERVER:
+        return ["python3", str(SERVER), "serve"]
+    script = Path(sys.executable).parent / "spacesuit-mcp"
+    if script.is_file():
+        return [str(script), "serve"]
+    return [sys.executable, "-m", "spacesuit", "serve"]
+
 
 NAME = "agy"
-
-
-COMMAND = ["python3", str(SERVER), "serve"]
+COMMAND = server_command()
 
 
 AGENTS = ["claude", "codex", "opencode"]
@@ -63,7 +74,9 @@ def record_path() -> Path:
 
 
 def version() -> str:
-    return VERSION
+    """The version on disk, also after `git pull` changed it under this running installer."""
+    m = re.search(r'(?m)^VERSION = "([^"]+)"', (PKG / "__init__.py").read_text())
+    return m.group(1) if m else VERSION
 
 
 def digest(value) -> str:
@@ -71,30 +84,26 @@ def digest(value) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-_shipped_cache: dict[str, list[str]] = {}
+_history: dict[str, list[str]] | None = None
 
 
 def shipped(rel: str) -> list[str]:
-    """Every version of a file of this repository, from its git history, newest first.
-    The installer uses them to recognize what an older release installed."""
-    if rel not in _shipped_cache:
-        texts = []
-        try:
-            revs = subprocess.run(["git", "-C", str(ROOT), "log", "--format=%H", "--", rel],
-                                  capture_output=True, text=True, timeout=30).stdout.split()
-            for rev in revs:
-                show = subprocess.run(["git", "-C", str(ROOT), "show", f"{rev}:{rel}"],
-                                      capture_output=True, text=True, timeout=30)
-                if show.returncode == 0:
-                    texts.append(show.stdout)
-        except (OSError, subprocess.SubprocessError):
-            pass  # no git, or not a clone: only the records of the installer count
-        _shipped_cache[rel] = texts
-    return _shipped_cache[rel]
+    """Every released version of an integration file (rel is relative to integrations/).
+    The installer uses them to recognize what an older release installed. They are in
+    integrations/history.json, so a package install knows them too, without git. A test
+    makes sure that history.json holds the current version of each file."""
+    global _history
+    if _history is None:
+        _history = json.loads((INTEGRATIONS / "history.json").read_text())
+    return _history.get(rel, [])
 
 
 def render_opencode(template_text: str) -> str:
-    return template_text.replace("/ABS/PATH", JSON_ROOT)
+    """The OpenCode template with the real server command in place of the example."""
+    command = ", ".join(json.dumps(c) for c in COMMAND)
+    text = template_text.replace('"python3", "/ABS/PATH/agy_mcp.py", "serve"', command)
+    # Older templates had other forms of the example path.
+    return text.replace("/ABS/PATH", json.dumps(str(CHECKOUT or PKG))[1:-1])
 
 
 def claude_server_shape(entry) -> dict | None:
@@ -107,7 +116,7 @@ def claude_server_shape(entry) -> dict | None:
 
 
 class Installer:
-    """Adds agy-mcp to agents, and updates what it added before.
+    """Adds spacesuit to agents, and updates what it added before.
 
     The installer keeps a digest of each entry and file that it writes (record_path()).
     On a later run, an entry is one of these:
@@ -190,7 +199,7 @@ class Installer:
     def subagent(self, rel: str, target: Path, agent: str, key: str) -> None:
         if not self.subagents:
             return
-        desired = (ROOT / rel).read_text()
+        desired = (INTEGRATIONS / rel).read_text()
         if not target.exists():
             backup = self.write(target, desired)
             self.record(key, desired)
@@ -218,7 +227,7 @@ class Installer:
             self.note("skip", "Claude Code: not found on this computer")
             return
         self.claude_server(cli, state)
-        self.subagent("integrations/claude-code/agy-reviewer.md",
+        self.subagent("claude-code/agy-reviewer.md",
                       claude_dir / "agents/agy-reviewer.md", "Claude Code", "claude.subagent")
         if self.deny_rules:
             self.claude_deny_rule(claude_dir / "settings.json")
@@ -341,8 +350,8 @@ class Installer:
         if not (cli or config_dir.exists()):
             self.note("skip", "OpenCode: not found on this computer")
             return
-        rel = "integrations/opencode/opencode.jsonc"
-        text = render_opencode((ROOT / rel).read_text())
+        rel = "opencode/opencode.jsonc"
+        text = render_opencode((INTEGRATIONS / rel).read_text())
         template = json.loads(strip_jsonc(text)[0])
         if not self.deny_rules:
             template.pop("permissions", None)
@@ -382,7 +391,7 @@ class Installer:
                     except (ValueError, KeyError, TypeError):
                         pass
                 self.opencode_merge(path, server, rules, old_servers)
-        self.subagent("integrations/opencode/agy-reviewer.md",
+        self.subagent("opencode/agy-reviewer.md",
                       config_dir / "agents/agy-reviewer.md", "OpenCode", "opencode.subagent")
 
     def opencode_merge(self, path: Path, server: dict, rules: list, old_servers: list) -> None:
@@ -445,11 +454,12 @@ def run_check() -> bool:
     from .cli import check
     from .config import Config
     print("Checking the sandbox on this computer:")
-    return check(Config(), ROOT) == 0
+    # The check needs a folder that is not the home folder: the checkout, or the package.
+    return check(Config(), CHECKOUT or PKG) == 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Add agy-mcp to your coding agents, or update what it "
+    ap = argparse.ArgumentParser(description="Add spacesuit to your coding agents, or update what it "
                                              "added before. It never removes or changes your own entries.")
     ap.add_argument("--pull", action="store_true",
                     help="first get the newest version with `git pull --ff-only`, then install it")
@@ -462,14 +472,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skip-check", action="store_true", help="do not run the sandbox check first")
     a = ap.parse_args(argv)
 
+    if a.pull and not CHECKOUT:
+        print("error: --pull works only in a git checkout. For a package install, run "
+              "`uv tool upgrade spacesuit-mcp` (or `pipx upgrade spacesuit-mcp`), then "
+              "`spacesuit-mcp install`.", file=sys.stderr)
+        return 2
     if a.pull:
         before = version()
-        pull = subprocess.run(["git", "-C", str(ROOT), "pull", "--ff-only"], text=True)
+        pull = subprocess.run(["git", "-C", str(CHECKOUT), "pull", "--ff-only"], text=True)
         if pull.returncode != 0:
             print("error: `git pull --ff-only` failed, so nothing was installed. Fix it and "
                   "run the installer again.", file=sys.stderr)
             return 1
-        print(f"agy-mcp {before} -> {version()}")
+        print(f"spacesuit {before} -> {version()}")
         # The installer itself may have changed: run the new one.
         rest = [x for x in (argv if argv is not None else sys.argv[1:]) if x != "--pull"]
         return subprocess.run([sys.executable, str(SERVER), "install", *rest]).returncode
@@ -489,7 +504,7 @@ def main(argv: list[str] | None = None) -> int:
         getattr(inst, agent)()
     inst.save_records()
 
-    print(f"\nagy-mcp {version()} installer" + (" (dry run, nothing was changed)" if a.dry_run else "") + ":")
+    print(f"\nspacesuit {version()} installer" + (" (dry run, nothing was changed)" if a.dry_run else "") + ":")
     for status, message in inst.lines:
         print(f"[{status:6}] {message}")
     if any(s in ("added", "updated") for s, _ in inst.lines) and not a.dry_run:

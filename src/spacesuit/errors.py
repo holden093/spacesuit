@@ -1,4 +1,4 @@
-"""The error type of agy-mcp."""
+"""The error type of spacesuit."""
 from __future__ import annotations
 
 

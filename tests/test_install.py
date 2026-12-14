@@ -152,16 +152,16 @@ class InstallTests(unittest.TestCase):
         old_agent = self.git_version("b08c334", "integrations/claude-code/agy-reviewer.md")
         old_oc = self.git_version("b08c334", "integrations/opencode/opencode.jsonc").replace(
             "/ABS/PATH", str(ROOT))
-        self.assertNotEqual(old_agent, (ROOT / "integrations/claude-code/agy-reviewer.md").read_text())
+        self.assertNotEqual(old_agent, (ROOT / "src/spacesuit/integrations/claude-code/agy-reviewer.md").read_text())
         agent = self.path(".claude/agents/agy-reviewer.md")
         agent.parent.mkdir()
         agent.write_text(old_agent)
         self.path(".config/opencode/opencode.jsonc").write_text(old_oc)
         p = self.install("--agents", "claude,opencode")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertEqual(agent.read_text(), (ROOT / "integrations/claude-code/agy-reviewer.md").read_text())
+        self.assertEqual(agent.read_text(), (ROOT / "src/spacesuit/integrations/claude-code/agy-reviewer.md").read_text())
         oc = self.path(".config/opencode/opencode.jsonc").read_text()
-        self.assertIn("// agy-mcp for OpenCode", oc)          # comments kept
+        self.assertIn("// spacesuit for OpenCode", oc)        # the current template, comments kept
         self.assertIn('"resource": "*/agy",', oc)             # new rules in
         self.assertIn("[updated] Claude Code: subagent", p.stdout)
         self.assertIn("[updated] OpenCode: configuration file", p.stdout)
@@ -178,7 +178,7 @@ class InstallTests(unittest.TestCase):
         codex_old = '[mcp_servers.agy]\ncommand = "python3"\nargs = ["/old/place/agy_mcp.py", "serve"]\ntool_timeout_sec = 900\n'
         self.path(".codex/config.toml").write_text('model = "gpt"\n\n' + codex_old + '\n[mcp_servers.other]\ncommand = "x"\n')
         sys.path.insert(0, str(ROOT / "src"))
-        from agy_mcp import installer as install
+        from spacesuit import installer as install
         rec_file = self.path(".local/state/agy-mcp/installed.json")
         rec = json.loads(rec_file.read_text())
         rec["entries"]["claude.server"] = install.digest({"type": "stdio", "command": "python3", "args": old[1:]})
@@ -259,6 +259,20 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), {})
         self.assertEqual(p.stdout.count("not found on this computer"), 2)
 
+
+
+class HistoryTests(unittest.TestCase):
+    def test_history_holds_the_current_version_of_each_integration_file(self):
+        # A package install has no git history. history.json tells the installer which
+        # files older releases wrote. If you change an integration file, add its new text
+        # to history.json in the same commit (the old text is already there).
+        base = ROOT / "src/spacesuit/integrations"
+        history = json.loads((base / "history.json").read_text())
+        files = [p for p in base.rglob("*") if p.is_file() and p.name != "history.json"]
+        self.assertTrue(files)
+        for p in files:
+            rel = p.relative_to(base).as_posix()
+            self.assertIn(p.read_text(), history.get(rel, []), f"history.json lacks the current {rel}")
 
 if __name__ == "__main__":
     unittest.main()

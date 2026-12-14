@@ -68,7 +68,7 @@ READ_ONLY_NOTE = (
 )
 
 
-# The agy flags that agy-mcp passes. check() looks for each one in `agy --help`.
+# The agy flags that spacesuit passes. check() looks for each one in `agy --help`.
 AGY_FLAGS = ["--print", "--mode", "--output-format", "--print-timeout", "--settings",
              "--model", "--effort", "--conversation", "--json-schema"]
 
@@ -124,7 +124,7 @@ def agy_prompt(cfg: Config, prompt: str, cwd: Path, *, model: str | None = None,
 
     project_hidden, truncated = find_project_hidden(cfg, cwd)
     if truncated and on_progress:
-        on_progress("agy-mcp: the search for secret files stopped at a limit; some deep files may be visible")
+        on_progress("spacesuit: the search for secret files stopped at a limit; some deep files may be visible")
     with cfg.slots:
         if cancelled and cancelled():
             # Cancelled while it waited for a free slot: never start agy, use no quota.

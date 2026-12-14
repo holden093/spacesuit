@@ -1,4 +1,4 @@
-"""The git sandbox: a smaller sandbox than agy's for the git commands of agy-mcp.
+"""The git sandbox: a smaller sandbox than agy's for the git commands of spacesuit.
 No network, no D-Bus, no agy state, and no user or system git config."""
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ from pathlib import Path
 from .errors import AgyError
 from .sandbox import GIT_SAFE_CONFIG, empty_file
 
-# git settings for every git command that agy-mcp runs itself: no system or user config,
+# git settings for every git command that spacesuit runs itself: no system or user config,
 # no program that a repository can name, no prompts, no lock files in a read-only repo.
 GIT_SANDBOX_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1",
     "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat",
-    "GIT_AUTHOR_NAME": "agy-mcp", "GIT_AUTHOR_EMAIL": "agy-mcp@localhost",
-    "GIT_COMMITTER_NAME": "agy-mcp", "GIT_COMMITTER_EMAIL": "agy-mcp@localhost",
+    "GIT_AUTHOR_NAME": "spacesuit", "GIT_AUTHOR_EMAIL": "spacesuit@localhost",
+    "GIT_COMMITTER_NAME": "spacesuit", "GIT_COMMITTER_EMAIL": "spacesuit@localhost",
 }
 
 

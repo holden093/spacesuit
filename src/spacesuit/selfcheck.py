@@ -29,7 +29,7 @@ def check_sandbox(cfg: SandboxConfig, cwd: Path) -> list[tuple]:
     def probe_(label: str, script: str, *args: str, want_ok: bool = True) -> None:
         results.append(probe(cfg, cwd, label, script, *args, want_ok=want_ok))
 
-    name = ".agy-mcp-write-probe"
+    name = ".spacesuit-write-probe"
     write = 'echo x > "$1"'
     probe_("bwrap starts", "true")
     probe_(f"cannot write in the project ({cwd})", write, str(cwd / name), want_ok=False)

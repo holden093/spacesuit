@@ -5,7 +5,7 @@ the tree, so agy never sees a git directory. Every git command runs in the git s
 agy_sandbox (no network, no D-Bus, no user or system git config). This module never
 changes the real project: it only reads it, and it returns a patch.
 
-It depends only on agy_sandbox, never on agy_mcp."""
+It belongs to the sandbox layer: it never imports a module of the agy layer."""
 from __future__ import annotations
 
 import fcntl
@@ -22,7 +22,7 @@ from .errors import AgyError
 from .gitbox import run_git
 from .project import AGENT_DIRS
 
-WORK_ROOT = Path(os.path.expanduser(os.environ.get("AGY_MCP_WORK", "~/.cache/agy-mcp/work")))
+WORK_ROOT = Path(os.path.expanduser(os.environ.get("AGY_MCP_WORK", "~/.cache/spacesuit/work")))
 
 
 WORK_ID_RE = re.compile(r"^[0-9a-f]{12}$")

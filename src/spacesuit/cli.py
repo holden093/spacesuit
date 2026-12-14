@@ -5,7 +5,7 @@ import argparse
 import re
 import sys
 
-from . import __doc__ as agy_mcp_doc
+from . import __doc__ as package_doc
 from .agy import AGY_FLAGS, AGY_SUBCOMMANDS, ANSI_RE, EFFORTS, READ_ONLY_NOTE, agy_models, agy_prompt, format_result, is_failure
 from .config import Config
 from .errors import AgyError
@@ -26,7 +26,7 @@ def check(cfg: Config, cwd: Path) -> int:
 
     if cfg.agy:
         probe_(f"agy runs in sandbox ({cfg.agy})", '"$1" --version', cfg.agy)
-        label = "agy --help lists every flag and subcommand that agy-mcp uses"
+        label = "agy --help lists every flag and subcommand that spacesuit uses"
         try:
             rc, out, err = run_sandboxed(cfg, [cfg.agy, "--help"], cwd, 30)
             text = ANSI_RE.sub("", out + err)
@@ -36,7 +36,7 @@ def check(cfg: Config, cwd: Path) -> int:
                 missing = [f for f in AGY_FLAGS if not re.search(re.escape(f) + r"(?![a-z-])", text)]
                 missing += [c for c in AGY_SUBCOMMANDS if not re.search(rf"(?m)^\s+{c}\b", text)]
                 results.append(("warn", label, f"not listed: {', '.join(missing)}. An agy update may "
-                                "have renamed them. Run one `ask` to make sure that agy-mcp still works.")
+                                "have renamed them. Run one `ask` to make sure that spacesuit still works.")
                                if missing else (True, label, ""))
         except AgyError as e:
             results.append(("warn", label, str(e)))
@@ -54,12 +54,12 @@ def main(argv: list[str] | None = None) -> int:
     if args[:1] == ["install"]:  # the installer has its own options: ./install.sh --help
         from .installer import main as install_main
         return install_main(args[1:])
-    ap = argparse.ArgumentParser(prog="agy_mcp", description=(agy_mcp_doc or "").split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="spacesuit-mcp", description=(package_doc or "").split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve", help="run the MCP server on stdio")
     sub.add_parser("models", help="list agy models and quota")
     sub.add_parser("check", help="verify the sandbox on this machine")
-    sub.add_parser("install", help="add agy-mcp to your coding agents (see ./install.sh --help)")
+    sub.add_parser("install", help="add spacesuit to your coding agents (see ./install.sh --help)")
     p_ask = sub.add_parser("ask", help="ask agy a read-only question")
     p_ask.add_argument("prompt")
     p_ask.add_argument("--conversation")

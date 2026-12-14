@@ -1,4 +1,4 @@
-"""The project folder: which folders agy-mcp accepts, and which secret files in a
+"""The project folder: which folders spacesuit accepts, and which secret files in a
 project it hides from agy."""
 from __future__ import annotations
 

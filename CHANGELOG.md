@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0
+
+agy-mcp is now spacesuit. The GitHub repository is `holden093/spacesuit`; the old address redirects.
+
+- Package install: `uv tool install git+https://github.com/holden093/spacesuit`, then `spacesuit-mcp install`. Update with `uv tool upgrade spacesuit-mcp`. The package has no runtime dependencies.
+- The code is in `src/spacesuit/`, and the integration files are in `src/spacesuit/integrations/`. `integrations/history.json` holds the released versions of these files, so the installer recognizes what older releases wrote without git.
+- In a package install, the installer writes the `spacesuit-mcp` command into the agent configurations. A git checkout keeps `python3 agy_mcp.py serve`, so existing configurations do not change.
+- `install.sh` is deprecated: use `spacesuit-mcp install`, or `python3 agy_mcp.py install` in a git checkout. `install.py` stays for some releases, because older installers run it after `--pull`.
+- Kept for compatibility: the server name `agy`, the tool names `agy_*`, the `AGY_MCP_*` settings, and the installer record in `~/.local/state/agy-mcp/`.
+- Fixed: after `--pull`, the installer showed the old version number as the new one.
+
 ## 0.7.0
 
 - New tool `agy_implement` (write mode): agy changes a scratch copy of the project, and agy-mcp returns the change as a patch. The calling agent reviews the patch and applies it with `git apply --3way`. The real project never changes. agy runs in `--mode accept-edits` and can run no commands, so code that agy writes never runs during the call. `continue_from` asks agy for fixes in the same copy. See `docs/WRITE-MODE.md`. The design was reviewed by an agy model before the build.

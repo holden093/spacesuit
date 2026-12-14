@@ -191,7 +191,7 @@ class Server:
             self.reply(rid, {
                 "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "agy-mcp", "version": VERSION},
+                "serverInfo": {"name": "spacesuit", "version": VERSION},
                 "instructions": INSTRUCTIONS + " " + model_defaults(self.cfg),
             })
         elif method == "ping":
@@ -244,7 +244,7 @@ class Server:
         except AgyError as e:
             return text_result(str(e), error=True)
         except Exception as e:  # keep the server alive; report the bug to the caller
-            return text_result(f"agy-mcp internal error: {type(e).__name__}: {e}", error=True)
+            return text_result(f"spacesuit internal error: {type(e).__name__}: {e}", error=True)
 
     # ----- background jobs
 
@@ -273,7 +273,7 @@ class Server:
             except AgyError as e:
                 result = text_result(str(e), error=True)
             except Exception as e:
-                result = text_result(f"agy-mcp internal error: {type(e).__name__}: {e}", error=True)
+                result = text_result(f"spacesuit internal error: {type(e).__name__}: {e}", error=True)
             with self.state:
                 job.proc = None
                 if job.status == "running":

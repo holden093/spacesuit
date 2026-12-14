@@ -1,33 +1,34 @@
-# agy-mcp
+# spacesuit
 
-agy-mcp is an MCP server. MCP (Model Context Protocol) is a standard way to give tools to coding agents such as Claude Code, Codex, and OpenCode. With agy-mcp, your coding agent can ask Antigravity (agy) models for plans and code reviews. agy-mcp uses your own Antigravity subscription, so your agent does not need a second subscription. agy runs in a sandbox, a closed area where agy can read your project but cannot change your files.
+spacesuit (formerly agy-mcp) is an MCP server. MCP (Model Context Protocol) is a standard way to give tools to coding agents such as Claude Code, Codex, and OpenCode. With spacesuit, your coding agent can ask Antigravity (agy) models for plans, code reviews, and code changes. spacesuit uses your own Antigravity subscription, so your agent does not need a second subscription. agy runs in a sandbox, a closed area where agy can read your project but cannot change your files.
 
-If you are new to agy-mcp, read [GUIDE.md](GUIDE.md) first. It explains agy-mcp in plain language. For the details of the sandbox and the installer, read [docs/DESIGN.md](docs/DESIGN.md).
+If you are new to spacesuit, read [GUIDE.md](GUIDE.md) first. It explains spacesuit in plain language. For the details of the sandbox and the installer, read [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Install
 
-agy-mcp works only on Linux. Do these steps in order:
+spacesuit works only on Linux. Do these steps in order:
 
 1. Install `python3` (3.11 or later), `git`, `bwrap` (the sandbox program, in the `bubblewrap` package), and `xdg-dbus-proxy` (a filter for desktop messages).
    - Debian or Ubuntu: `sudo apt install python3 git bubblewrap xdg-dbus-proxy`
    - Fedora: `sudo dnf install python3 git bubblewrap xdg-dbus-proxy`
 2. Install the Antigravity command-line tool (`agy`). The instructions are at https://antigravity.google/docs.
 3. Run `agy` one time in a terminal and sign in.
-4. Get agy-mcp into a folder that you will keep. Your agents run agy-mcp from this path. `git clone https://github.com/holden093/agy-mcp.git`
-5. Run the installer: `./agy-mcp/install.sh`
-6. Restart your coding agents.
-7. Open your agent in a project folder and ask: "Which agy models can I use?". If the agent shows your models, agy-mcp works.
+4. Get spacesuit and run its installer. Use one of these two ways:
+   - With uv (a tool that installs Python programs): `uv tool install git+https://github.com/holden093/spacesuit`, then `spacesuit-mcp install`.
+   - With git: clone spacesuit into a folder that you will keep, because your agents run spacesuit from this path. `git clone https://github.com/holden093/spacesuit.git`, then `./spacesuit/install.sh`.
+5. Restart your coding agents.
+6. Open your agent in a project folder and ask: "Which agy models can I use?". If the agent shows your models, spacesuit works.
 
-The installer first tests the sandbox on your computer. If a test fails, the installer stops and changes nothing. Then it adds agy-mcp to Claude Code, Codex, and OpenCode, if they are on your computer. For Claude Code and OpenCode, it also adds:
+The installer first tests the sandbox on your computer. If a test fails, the installer stops and changes nothing. Then it adds spacesuit to Claude Code, Codex, and OpenCode, if they are on your computer. For Claude Code and OpenCode, it also adds:
 
 - the agy-reviewer subagent, a helper agent that sends your request to agy.
 - rules that block a direct `agy` command, so that agy always runs in the sandbox.
 
-The installer never removes your own servers or rules. It saves a backup of each file that it edits itself. To see the changes first, run `./agy-mcp/install.sh --dry-run`.
+The installer never removes your own servers or rules. It saves a backup of each file that it edits itself. To see the changes first, add `--dry-run` to the install command.
 
 For a different agent, add an MCP server with these settings:
 
-- Command: `python3 /path/to/agy-mcp/agy_mcp.py serve`
+- Command: `spacesuit-mcp serve` (uv), or `python3 /path/to/spacesuit/agy_mcp.py serve` (git)
 - Connection type: `stdio` (standard input and output)
 - Time limit for one tool call: 15 minutes
 
@@ -52,22 +53,34 @@ The agent then uses one of these tools:
 
 An agy call takes from 10 seconds to some minutes, and it uses your quota. For a long task, say "in the background". The agent then gets a job ID at once and asks for the answer later.
 
-You can also use agy-mcp in a terminal. Run these commands in a project folder, not in your home folder:
+You can also use spacesuit in a terminal. Run these commands in a project folder, not in your home folder. With git, use `python3 /path/to/spacesuit/agy_mcp.py` instead of `spacesuit-mcp`.
 
-- `python3 /path/to/agy-mcp/agy_mcp.py ask "question"`
-- `python3 /path/to/agy-mcp/agy_mcp.py review FILE --diff WORKING`
-- `python3 /path/to/agy-mcp/agy_mcp.py implement "task"`
-- `python3 /path/to/agy-mcp/agy_mcp.py models`
+- `spacesuit-mcp ask "question"`
+- `spacesuit-mcp review FILE --diff WORKING`
+- `spacesuit-mcp implement "task"`
+- `spacesuit-mcp models`
 
 ## Update
 
-To get a new release, run this command, then restart your agents:
+To get a new release, run the commands for your way of install, then restart your agents.
+
+With uv:
 
 ```bash
-./agy-mcp/install.sh --pull
+uv tool upgrade spacesuit-mcp
 ```
 
-The installer gets the new version with git. Then it updates the parts that it installed before. If you changed a part yourself, the installer does not change that part, and it tells you so.
+```bash
+spacesuit-mcp install
+```
+
+With git:
+
+```bash
+./spacesuit/install.sh --pull
+```
+
+The installer updates the parts that it installed before. If you changed a part yourself, the installer does not change that part, and it tells you so.
 
 ## Safety
 
@@ -81,9 +94,9 @@ In the sandbox:
 - agy gets no tokens from your environment.
 - agy can read the items in the `login` collection of your keyring (the password store of your desktop). agy needs this to read its own login. agy cannot change or delete keyring items, and it cannot read other collections.
 
-To test the sandbox on your computer, run `python3 agy_mcp.py check` in the `agy-mcp` folder. No line can show `FAIL`. Read each `warn` line. A `skip` line means that a test tool is missing. Run the check again after each agy update.
+To test the sandbox on your computer, run `spacesuit-mcp check` (or `python3 agy_mcp.py check` in the `spacesuit` folder). No line can show `FAIL`. Read each `warn` line. A `skip` line means that a test tool is missing. Run the check again after each agy update.
 
-agy-mcp starts the official `agy` program and never reads the login of agy. The Antigravity terms permit this use. Do not share your agy login with other people. [docs/DESIGN.md](docs/DESIGN.md) explains the sandbox and the terms in full.
+spacesuit starts the official `agy` program and never reads the login of agy. The Antigravity terms permit this use. Do not share your agy login with other people. [docs/DESIGN.md](docs/DESIGN.md) explains the sandbox and the terms in full.
 
 ## Configuration
 
@@ -109,10 +122,10 @@ All settings are optional environment variables (named values that a program get
 | --- | --- |
 | A line of `check` shows `FAIL` | Read the line. "bwrap starts" fails if your system blocks user namespaces (a Linux feature that bwrap needs). Allow user namespaces on your system, then run `check` again. |
 | "agy not found" | Run `agy` one time in a terminal. Make sure that `~/.local/bin/agy` exists, or set `AGY_MCP_AGY` to the path of `agy`. |
-| agy asks you to sign in, but only through agy-mcp | agy cannot get to the keyring. Run `check` and read the D-Bus lines. |
+| agy asks you to sign in, but only through spacesuit | agy cannot get to the keyring. Run `check` and read the D-Bus lines. |
 | "Use a project folder" | Start your agent in a project folder, not in your home folder. |
 | "agy returned no answer", with "agy was refused these actions" | agy tried an action outside the allow-list (the list of read-only commands that agy can run). If the message names the refused command, ask again, and tell agy to avoid that command. |
 
 ## Development
 
-Run the tests with `python3 -m unittest discover -s tests`. The tests use a fake agy, so they need no account. [AGENTS.md](AGENTS.md) has the rules for changes, and [CHANGELOG.md](CHANGELOG.md) lists the releases.
+Run the tests with `python3 -m unittest discover -s tests`. The code is in `src/spacesuit/`. The tests use a fake agy, so they need no account. [AGENTS.md](AGENTS.md) has the rules for changes, and [CHANGELOG.md](CHANGELOG.md) lists the releases.

@@ -1,12 +1,12 @@
-# How agy-mcp works
+# How spacesuit works
 
-This document explains the parts of agy-mcp in detail: the sandbox, the tools, the installer, and the Antigravity terms. For setup and everyday use, read [README.md](../README.md).
+This document explains the parts of spacesuit in detail: the sandbox, the tools, the installer, and the Antigravity terms. For setup and everyday use, read [README.md](../README.md).
 
 ## Parts
 
 | File | What it does |
 | --- | --- |
-| `src/agy_mcp/` | The code, one role per module. `AGENTS.md` lists the modules. |
+| `src/spacesuit/` | The code, one role per module. `AGENTS.md` lists the modules. |
 | `sandbox.py`, `dbus.py`, `gitbox.py`, `project.py`, `selfcheck.py`, `work.py` | The sandbox layer: the bubblewrap (bwrap) sandbox, the D-Bus filter, the git sandbox, the secret files of the project, the self-check, and the scratch copy of the write mode. These modules know nothing about agy. |
 | `agy.py`, `config.py`, `review.py`, `implement.py`, `server.py`, `cli.py` | The agy layer: the agy command, the settings, the tools, the MCP server, and the terminal commands. |
 | `installer.py`, `config_files.py` | The installer for Claude Code, Codex, and OpenCode. |
@@ -14,19 +14,19 @@ This document explains the parts of agy-mcp in detail: the sandbox, the tools, t
 | `integrations/` | The agy-reviewer subagents and the OpenCode configuration template. |
 | `tests/` | The tests. `tests/fake_agy.py` acts as agy, so the tests need no account. |
 
-agy-mcp has no Python dependencies. It needs `python3` (3.11 or later), `bwrap`, `xdg-dbus-proxy`, and `agy`.
+spacesuit has no Python dependencies. It needs `python3` (3.11 or later), `bwrap`, `xdg-dbus-proxy`, and `agy`.
 
 ## How agy runs
 
-For each call, agy-mcp starts `agy` in headless mode: one prompt, one answer, and no interactive screen. The command has these flags:
+For each call, spacesuit starts `agy` in headless mode: one prompt, one answer, and no interactive screen. The command has these flags:
 
-- `--print=<prompt>` and `--output-format stream-json`: agy-mcp reads each step of agy as it occurs, and sends it on as a progress message.
-- `--mode plan`: agy plans and reads. (`agy_implement` uses `--mode accept-edits` instead.) In agy 1.5.30, plan mode is a slash command. For this reason, agy-mcp must never add `--disable-slash-commands`, because that flag turns plan mode off.
+- `--print=<prompt>` and `--output-format stream-json`: spacesuit reads each step of agy as it occurs, and sends it on as a progress message.
+- `--mode plan`: agy plans and reads. (`agy_implement` uses `--mode accept-edits` instead.) In agy 1.5.30, plan mode is a slash command. For this reason, spacesuit must never add `--disable-slash-commands`, because that flag turns plan mode off.
 - `--settings=<json>`: a deny rule for agy's file-write tool, and an allow-list of read-only commands for this run, for example `git diff`, `git log`, `ls`, `cat`, and `grep`. A command that can start another program is never on the list, for example `find` (with `-exec`), `rg` (with `--pre`), and `git grep` (with `-O`). agy has its own tools to search files. In headless mode, agy cannot ask for approval. Thus agy refuses each other command, and then stops without an answer.
 - `--json-schema=<schema>`: only for structured reviews. Each finding has a severity, a file, a line, the problem, the reason, and a fix.
 - `--model`, `--effort`, and `--conversation`, if the call sets them.
 
-agy-mcp never uses `--dangerously-skip-permissions`.
+spacesuit never uses `--dangerously-skip-permissions`.
 
 A run fails if agy reports a status other than `SUCCESS`, if agy exits with an error code (also after it reported success), or if the answer is empty. The status `WAITING` means that agy stopped to wait for an approval, which nobody can give in headless mode.
 
@@ -36,7 +36,7 @@ Background jobs stay in the memory of the server process, and the server keeps t
 
 ## The write mode
 
-`agy_implement` lets agy change a scratch copy of the project in `~/.cache/agy-mcp/work/`. agy runs in `--mode accept-edits`, with a deny rule for every command. agy-mcp returns the change as a patch, and the calling agent decides to apply it. [WRITE-MODE.md](WRITE-MODE.md) explains the design and its protections.
+`agy_implement` lets agy change a scratch copy of the project in `~/.cache/spacesuit/work/`. agy runs in `--mode accept-edits`, with a deny rule for every command. spacesuit returns the change as a patch, and the calling agent decides to apply it. [WRITE-MODE.md](WRITE-MODE.md) explains the design and its protections.
 
 ## The sandbox
 
@@ -53,19 +53,19 @@ The sandbox is the real protection. Plan mode and the allow-list are extra layer
 
 The network stays on, because agy needs it.
 
-agy gets only a short list of environment variables, for example `PATH`, `HOME`, and `LANG`. Every git command in the sandbox runs with `core.fsmonitor=false` and `core.hooksPath=/dev/null`. agy-mcp runs its own `git diff` inside the sandbox, without external diff or textconv programs. Thus a hostile repository cannot start a program on your computer.
+agy gets only a short list of environment variables, for example `PATH`, `HOME`, and `LANG`. Every git command in the sandbox runs with `core.fsmonitor=false` and `core.hooksPath=/dev/null`. spacesuit runs its own `git diff` inside the sandbox, without external diff or textconv programs. Thus a hostile repository cannot start a program on your computer.
 
-agy-mcp refuses a project folder that would make the sandbox weaker, for example `/`, your home folder, or a folder of agy.
+spacesuit refuses a project folder that would make the sandbox weaker, for example `/`, your home folder, or a folder of agy.
 
 ### Secret files in the project
 
-Before each agy run, agy-mcp searches the project for secret files. The search goes level by level, and it does not enter folders such as `.git`, `node_modules`, `.venv`, and `build`. It stops at 6 levels, 20,000 entries, or 200 matches. If it stops early, agy-mcp shows a warning, because a deep secret file can then be visible.
+Before each agy run, spacesuit searches the project for secret files. The search goes level by level, and it does not enter folders such as `.git`, `node_modules`, `.venv`, and `build`. It stops at 6 levels, 20,000 entries, or 200 matches. If it stops early, spacesuit shows a warning, because a deep secret file can then be visible.
 
 If a secret file is in git, agy can still read the committed version with `git show`. Remove secret files from git.
 
 ### The keyring
 
-agy keeps its login in the system keyring and reads it over D-Bus, the message system of the Linux desktop. Through D-Bus, a program can also ask the desktop to start programs outside the sandbox. For this reason, agy-mcp puts a filter in front of D-Bus: `xdg-dbus-proxy`, the filter that Flatpak uses.
+agy keeps its login in the system keyring and reads it over D-Bus, the message system of the Linux desktop. Through D-Bus, a program can also ask the desktop to start programs outside the sandbox. For this reason, spacesuit puts a filter in front of D-Bus: `xdg-dbus-proxy`, the filter that Flatpak uses.
 
 With `AGY_MCP_DBUS=filter` (the default), only these calls to the keyring get through. They are the calls that agy 1.5.30 makes to read its login:
 
@@ -89,7 +89,7 @@ To see the D-Bus calls of agy, set `AGY_MCP_DBUS_LOG` to a file path and run `py
 - Each protected agy file exists. A file that does not exist cannot be protected, so the check shows a warning.
 - Environment variables and other processes are not visible.
 - The D-Bus filter lets agy reach the keyring, and blocks systemd and other keyring calls.
-- `agy --help` lists every flag and subcommand that agy-mcp uses.
+- `agy --help` lists every flag and subcommand that spacesuit uses.
 
 If a line shows `FAIL`, the command ends with exit code 1, and the installer stops.
 
@@ -108,7 +108,7 @@ If a line shows `FAIL`, the command ends with exit code 1, and the installer sto
 | `AGY_MCP_PASS_ENV` | Nothing | More environment variables for agy, separated by `,`. |
 | `AGY_MCP_DBUS_PROXY` | `xdg-dbus-proxy` on the PATH | The path to the D-Bus filter. |
 | `AGY_MCP_DBUS_LOG` | Nothing | A file for a log of the D-Bus calls of agy. |
-| `AGY_MCP_WORK` | `~/.cache/agy-mcp/work` | The folder for the scratch copies of `agy_implement`. agy-mcp keeps the latest 20. |
+| `AGY_MCP_WORK` | `~/.cache/spacesuit/work` | The folder for the scratch copies of `agy_implement`. spacesuit keeps the latest 20. |
 | `AGY_MCP_WORKSPACE_AGENTS` | Not set | Set to `1` to let agy use the `.agents` folders of the project. Do this only for projects that you trust. |
 
 If agy fails because it writes to a new folder, add that folder to `AGY_MCP_WRITABLE`. If agy fails because it cannot read a file in your home folder, add that path to `AGY_MCP_EXPOSE`. agy cannot update itself inside the sandbox: run `agy update` yourself.
@@ -175,6 +175,6 @@ Section 6 of the [Antigravity terms](https://antigravity.google/terms) permits "
 - Use of agy as a "raw model proxy for an external agent loop".
 - One login that more than one person uses.
 
-agy-mcp never reads the credentials of agy. It starts the unchanged `agy` program, and agy runs its own agent loop: agy reads the files and does the work. To stay inside the terms, give agy file paths, not file contents.
+spacesuit never reads the credentials of agy. It starts the unchanged `agy` program, and agy runs its own agent loop: agy reads the files and does the work. To stay inside the terms, give agy file paths, not file contents.
 
 This section is an interpretation of the terms. It is not legal advice.
